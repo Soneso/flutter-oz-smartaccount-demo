@@ -14,6 +14,8 @@ analyzer:
     avoid_dynamic_calls: error
     unused_import: error
     unused_local_variable: error
+  exclude:
+    - build/**
 
 linter:
   rules:

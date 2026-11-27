@@ -10,6 +10,11 @@ analyzer:
     # Treat the following rules as compile errors so the CI/analyze gate rejects them.
     avoid_print: error
     avoid_dynamic_calls: error
+  exclude:
+    - build/**
+    - android/**
+    - ios/**
+    - web/**
 
 linter:
   rules:
