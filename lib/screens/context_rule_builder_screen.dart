@@ -62,7 +62,9 @@ part '../widgets/context_rule_builder_parts.dart';
 enum _ContextTypeOption {
   defaultRule(
     'Default (Any Operation)',
-    'Matches any operation that does not match a more specific rule',
+    'Matches any operation; within a signer-matching tier a specific rule '
+        'wins over Default, and a lone candidate is chosen regardless of '
+        'signers',
   ),
   callContract(
     'Call Contract',
@@ -158,8 +160,7 @@ class _ContextRuleBuilderScreenState
   int? _expiryOffset;
   bool _expiryModified = false;
   int? _existingExpiryLedger;
-  final TextEditingController _customExpiryController =
-      TextEditingController();
+  final TextEditingController _customExpiryController = TextEditingController();
 
   // Drives the form ListView so a freshly set result / error banner (rendered
   // near the top of the list) can be brought back into view after a failing
@@ -364,12 +365,13 @@ class _ContextRuleBuilderScreenState
     // Signer entries: positionally aligned with signerIds.
     final loadedSignerEntries = <EditSignerEntry>[];
     for (var i = 0; i < parsed.signers.length; i++) {
-      loadedSignerEntries.add(EditSignerEntry(
-        signer: parsed.signers[i],
-        onChainId:
-            i < parsed.signerIds.length ? parsed.signerIds[i] : null,
-        isOriginal: true,
-      ));
+      loadedSignerEntries.add(
+        EditSignerEntry(
+          signer: parsed.signers[i],
+          onChainId: i < parsed.signerIds.length ? parsed.signerIds[i] : null,
+          isOriginal: true,
+        ),
+      );
     }
     _editSignerEntries = loadedSignerEntries;
     _originalSignerEntries = List<EditSignerEntry>.from(loadedSignerEntries);
@@ -387,10 +389,7 @@ class _ContextRuleBuilderScreenState
       final known = config.recognizedPolicies
           .where((p) => p.address == addr)
           .cast<PolicyInfo?>()
-          .firstWhere(
-            (_) => true,
-            orElse: () => null,
-          );
+          .firstWhere((_) => true, orElse: () => null);
       PolicyParams? params;
       if (known != null) {
         // Derive the guarded token for spending-limit decimal resolution:
@@ -408,15 +407,16 @@ class _ContextRuleBuilderScreenState
         );
         if (!mounted) return;
       }
-      loadedPolicyEntries.add(EditPolicyEntry(
-        info: known,
-        label: known?.name ?? 'Unknown Policy',
-        address: addr,
-        onChainId:
-            i < parsed.policyIds.length ? parsed.policyIds[i] : null,
-        isOriginal: true,
-        originalParams: params,
-      ));
+      loadedPolicyEntries.add(
+        EditPolicyEntry(
+          info: known,
+          label: known?.name ?? 'Unknown Policy',
+          address: addr,
+          onChainId: i < parsed.policyIds.length ? parsed.policyIds[i] : null,
+          isOriginal: true,
+          originalParams: params,
+        ),
+      );
     }
     _editPolicyEntries = loadedPolicyEntries;
     _originalPolicyEntries = List<EditPolicyEntry>.from(loadedPolicyEntries);
@@ -452,11 +452,13 @@ class _ContextRuleBuilderScreenState
     final result = <StagedSigner>[];
     for (final entry in entries) {
       final info = formatSignerForDisplay(entry.signer);
-      result.add(StagedSigner(
-        type: _stagedTypeForSigner(entry.signer),
-        identifier: info.displayValue,
-        signer: entry.signer,
-      ));
+      result.add(
+        StagedSigner(
+          type: _stagedTypeForSigner(entry.signer),
+          identifier: info.displayValue,
+          signer: entry.signer,
+        ),
+      );
     }
     return result;
   }
@@ -474,21 +476,24 @@ class _ContextRuleBuilderScreenState
   List<StagedPolicy> _stagedPolicyAdapter(List<EditPolicyEntry> entries) {
     final result = <StagedPolicy>[];
     for (final entry in entries) {
-      final info = entry.info ??
+      final info =
+          entry.info ??
           PolicyInfo(
             type: PolicyType.unknown,
             name: 'Unknown',
             description: '',
             address: entry.address,
           );
-      result.add(StagedPolicy(
-        info: info,
-        label: entry.label,
-        // This adapter feeds the removal/display row only. The installParams
-        // field is never read on that path; a benign placeholder satisfies
-        // the required non-null contract.
-        installParams: _removalPlaceholderParams,
-      ));
+      result.add(
+        StagedPolicy(
+          info: info,
+          label: entry.label,
+          // This adapter feeds the removal/display row only. The installParams
+          // field is never read on that path; a benign placeholder satisfies
+          // the required non-null contract.
+          installParams: _removalPlaceholderParams,
+        ),
+      );
     }
     return result;
   }
@@ -524,8 +529,9 @@ class _ContextRuleBuilderScreenState
       // of the same type (same contract address) does not — otherwise removing
       // a policy and adding a fresh one of the same type would drop the remove,
       // and the on-chain add would fail with DuplicatePolicy.
-      final stillPresent = _editPolicyEntries
-          .any((e) => e.isOriginal && e.address == original.address);
+      final stillPresent = _editPolicyEntries.any(
+        (e) => e.isOriginal && e.address == original.address,
+      );
       if (!stillPresent) removedPolicies.add(original);
     }
     final newPolicies = <EditPolicyEntry>[
@@ -563,8 +569,9 @@ class _ContextRuleBuilderScreenState
   // ---- Signer staging helpers ----
 
   String? _addSigner(StagedSigner signer) {
-    final currentCount =
-        _isEditMode ? _editSignerEntries.length : _signers.length;
+    final currentCount = _isEditMode
+        ? _editSignerEntries.length
+        : _signers.length;
     if (currentCount >= ContextRuleBuilderLimits.maxSigners) {
       return 'Maximum ${ContextRuleBuilderLimits.maxSigners} signers allowed';
     }
@@ -633,14 +640,17 @@ class _ContextRuleBuilderScreenState
     } catch (e) {
       if (!mounted || requestToken != _spendingLimitDecimalsToken) return;
       final message = classifyError(e).message;
-      setState(() => _spendingLimitDecimalsError =
-          'Could not read token decimals for the guarded contract: $message');
+      setState(
+        () => _spendingLimitDecimalsError =
+            'Could not read token decimals for the guarded contract: $message',
+      );
     }
   }
 
   String? _addPolicy(StagedPolicy policy) {
-    final currentCount =
-        _isEditMode ? _editPolicyEntries.length : _policies.length;
+    final currentCount = _isEditMode
+        ? _editPolicyEntries.length
+        : _policies.length;
     if (currentCount >= ContextRuleBuilderLimits.maxPolicies) {
       return 'Maximum ${ContextRuleBuilderLimits.maxPolicies} policies allowed';
     }
@@ -771,7 +781,8 @@ class _ContextRuleBuilderScreenState
         case _ContextTypeOption.createContractExternalRef:
           final owner = _refOwnerController.text.trim();
           if (!owner.startsWith('C') || owner.length != 56) {
-            errors['refOwner'] = 'Invalid executable owner. Must start with C '
+            errors['refOwner'] =
+                'Invalid executable owner. Must start with C '
                 'and be 56 characters, got ${owner.length}';
           } else if (!isValidContractAddress(owner)) {
             errors['refOwner'] =
@@ -857,10 +868,10 @@ class _ContextRuleBuilderScreenState
         return;
       }
       // A context-rule edit is an admin operation authorized by the wallet's
-      // signer set (the default rule governs it), not by the signers of the
-      // rule being edited. Gate on the same all-rules signer list create mode
-      // uses; the edit picker already offers that list. Count is the only
-      // criterion.
+      // signer set (the SDK selects the authorizing context rule), not solely
+      // by the signers of the rule being edited. Gate on the same all-rules
+      // signer list create mode uses; the edit picker already offers that
+      // list. Count is the only criterion.
       final needsMultiSigner =
           _createSignersLoaded && _createAvailableSigners.length > 1;
 
@@ -887,12 +898,13 @@ class _ContextRuleBuilderScreenState
       return;
     }
 
-    await _submitDirect(flow: flow, selectedSigners: const <OZSelectedSigner>[]);
+    await _submitDirect(
+      flow: flow,
+      selectedSigners: const <OZSelectedSigner>[],
+    );
   }
 
-  Future<void> _openMultiSignerPicker({
-    required ContextRuleFlow flow,
-  }) async {
+  Future<void> _openMultiSignerPicker({required ContextRuleFlow flow}) async {
     final credentialId = ref.read(demoStateProvider).credentialId;
     await SignerPickerSheet.show(
       context: context,
@@ -900,24 +912,27 @@ class _ContextRuleBuilderScreenState
       connectedCredentialId: credentialId,
       validateDelegatedSecret: flow.validateDelegatedSecret,
       validateEd25519Secret: ContextRuleFlow.validateEd25519Secret,
-      walletConnector: ref.read(demoStateProvider.notifier).walletConnectorForUi,
+      walletConnector: ref
+          .read(demoStateProvider.notifier)
+          .walletConnectorForUi,
       ed25519SigningEnabled: true,
       title: 'Select Signers',
-      description: 'Choose which signers co-authorize creating this context '
+      description:
+          'Choose which signers co-authorize creating this context '
           'rule. For Stellar account signers, enter the secret key to '
           'enable signing.',
       onConfirm: (selectedSigners, delegatedKeyPairs, ed25519Secrets) {
-        unawaited(_onPickerConfirmWith(
-          flow: flow,
-          selectedSigners: selectedSigners,
-          delegatedKeyPairs: delegatedKeyPairs,
-          ed25519Secrets: ed25519Secrets,
-          submitTarget: (selected) => _submitDirect(
+        unawaited(
+          _onPickerConfirmWith(
             flow: flow,
-            selectedSigners: selected,
+            selectedSigners: selectedSigners,
+            delegatedKeyPairs: delegatedKeyPairs,
+            ed25519Secrets: ed25519Secrets,
+            submitTarget: (selected) =>
+                _submitDirect(flow: flow, selectedSigners: selected),
+            classifyError: flow.classifyAddRuleError,
           ),
-          classifyError: flow.classifyAddRuleError,
-        ));
+        );
       },
     );
   }
@@ -934,25 +949,30 @@ class _ContextRuleBuilderScreenState
       connectedCredentialId: credentialId,
       validateDelegatedSecret: flow.validateDelegatedSecret,
       validateEd25519Secret: ContextRuleFlow.validateEd25519Secret,
-      walletConnector: ref.read(demoStateProvider.notifier).walletConnectorForUi,
+      walletConnector: ref
+          .read(demoStateProvider.notifier)
+          .walletConnectorForUi,
       ed25519SigningEnabled: true,
       title: 'Select Signers',
-      description: 'Choose which signers co-authorize editing this context '
+      description:
+          'Choose which signers co-authorize editing this context '
           'rule. For Stellar account signers, enter the secret key to '
           'enable signing.',
       onConfirm: (selectedSigners, delegatedKeyPairs, ed25519Secrets) {
-        unawaited(_onPickerConfirmWith(
-          flow: flow,
-          selectedSigners: selectedSigners,
-          delegatedKeyPairs: delegatedKeyPairs,
-          ed25519Secrets: ed25519Secrets,
-          submitTarget: (selected) => _submitEditDirect(
+        unawaited(
+          _onPickerConfirmWith(
             flow: flow,
-            diff: diff,
-            selectedSigners: selected,
+            selectedSigners: selectedSigners,
+            delegatedKeyPairs: delegatedKeyPairs,
+            ed25519Secrets: ed25519Secrets,
+            submitTarget: (selected) => _submitEditDirect(
+              flow: flow,
+              diff: diff,
+              selectedSigners: selected,
+            ),
+            classifyError: flow.classifyEditError,
           ),
-          classifyError: flow.classifyEditError,
-        ));
+        );
       },
     );
   }
@@ -1149,10 +1169,7 @@ class _ContextRuleBuilderScreenState
     );
   }
 
-  List<Widget> _buildBody(
-    BuildContext context,
-    WalletConnectionState state,
-  ) {
+  List<Widget> _buildBody(BuildContext context, WalletConnectionState state) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
@@ -1203,7 +1220,8 @@ class _ContextRuleBuilderScreenState
     // Edit-mode full-success card — replaces the entire form so the user
     // can confirm completion and navigate back.
     final editResult = _editResult;
-    final isEditFullSuccess = _isEditMode &&
+    final isEditFullSuccess =
+        _isEditMode &&
         editResult != null &&
         editResult.success &&
         !editResult.partialDueToAuthGuard;
@@ -1312,8 +1330,7 @@ class _ContextRuleBuilderScreenState
               _expiryOffset = offset;
               _isCustomExpiry = isCustom;
               if (_isEditMode) {
-                final changed =
-                    hasExpiry != wasExpiry || offset != wasOffset;
+                final changed = hasExpiry != wasExpiry || offset != wasOffset;
                 if (changed) _expiryModified = true;
               }
               _fieldErrors.remove('expiry');
@@ -1338,10 +1355,12 @@ class _ContextRuleBuilderScreenState
           ),
           registerPasskeySigner: (name) => _flow!.registerPasskeySigner(name),
           editEntries: _isEditMode ? _editSignerEntries : null,
-          connectedCredentialId:
-              _isEditMode ? ref.read(demoStateProvider).credentialId : null,
-          availableExistingPasskeys:
-              _isEditMode ? _availableExistingPasskeys : null,
+          connectedCredentialId: _isEditMode
+              ? ref.read(demoStateProvider).credentialId
+              : null,
+          availableExistingPasskeys: _isEditMode
+              ? _availableExistingPasskeys
+              : null,
         ),
         const SizedBox(height: 16),
         PolicyManagementSection(
@@ -1355,27 +1374,29 @@ class _ContextRuleBuilderScreenState
           onAddPolicy: _addPolicy,
           onRemovePolicy: _removePolicy,
           editEntries: _isEditMode ? _editPolicyEntries : null,
-          onEditEntryUpdated:
-              _isEditMode ? _onEditPolicyEntryUpdated : null,
+          onEditEntryUpdated: _isEditMode ? _onEditPolicyEntryUpdated : null,
         ),
         const SizedBox(height: 24),
         if (_isEditMode) ...[
-          Builder(builder: (_) {
-            final diff = _computeEditDiff() ??
-                ContextRuleEditDiff(
-                  ruleId: widget.editRuleId ?? 0,
-                  nameChanged: false,
-                  newName: null,
-                  newSigners: const <EditSignerEntry>[],
-                  removedSigners: const <EditSignerEntry>[],
-                  newPolicies: const <EditPolicyEntry>[],
-                  removedPolicies: const <EditPolicyEntry>[],
-                  modifiedPolicies: const <EditPolicyEntry>[],
-                  expiryChanged: false,
-                  newExpiry: null,
-                );
-            return OperationSummaryCard(diff: diff);
-          }),
+          Builder(
+            builder: (_) {
+              final diff =
+                  _computeEditDiff() ??
+                  ContextRuleEditDiff(
+                    ruleId: widget.editRuleId ?? 0,
+                    nameChanged: false,
+                    newName: null,
+                    newSigners: const <EditSignerEntry>[],
+                    removedSigners: const <EditSignerEntry>[],
+                    newPolicies: const <EditPolicyEntry>[],
+                    removedPolicies: const <EditPolicyEntry>[],
+                    modifiedPolicies: const <EditPolicyEntry>[],
+                    expiryChanged: false,
+                    newExpiry: null,
+                  );
+              return OperationSummaryCard(diff: diff);
+            },
+          ),
           const SizedBox(height: 12),
         ],
         if (_isEditMode && _editProgressMessage.isNotEmpty) ...[
@@ -1437,7 +1458,8 @@ class _ContextRuleBuilderScreenState
     if (_isSubmitting) return 'Submission in progress';
     if (_isEditMode && _isLoadingRule) return 'Loading rule...';
     final trimmedName = _nameController.text.trim();
-    final nameTooLong = utf8.encode(trimmedName).length >
+    final nameTooLong =
+        utf8.encode(trimmedName).length >
         ContextRuleBuilderLimits.maxRuleNameBytes;
     if (_isEditMode) {
       if (trimmedName.isEmpty) return 'Form is incomplete';
@@ -1459,4 +1481,3 @@ class _ContextRuleBuilderScreenState
     return null;
   }
 }
-

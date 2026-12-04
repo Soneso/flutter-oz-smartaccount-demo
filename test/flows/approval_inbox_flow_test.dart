@@ -10,9 +10,12 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/flows/approval_inbox_flow.dart';
-import 'package:smart_account_demo/flows/approve_flow.dart' show ContractCallType;
+import 'package:smart_account_demo/flows/approve_flow.dart'
+    show ContractCallType;
 import 'package:smart_account_demo/services/coordination_client.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
+import 'package:smart_account_demo/util/error_utils.dart'
+    show contextRuleSelectionPrefix;
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import 'approval_inbox_test_support.dart';
@@ -43,12 +46,18 @@ List<String> _encode(List<XdrSCVal> args) =>
 void main() {
   group('describeRejectionReason', () {
     test('maps known OZ contract error codes to human names', () {
-      expect(describeRejectionReason(OZContractErrorCodes.unauthorizedSigner),
-          'Unauthorized signer');
-      expect(describeRejectionReason(OZContractErrorCodes.mathOverflow),
-          'Math overflow');
-      expect(describeRejectionReason(OZContractErrorCodes.nameTooLong),
-          'Name too long');
+      expect(
+        describeRejectionReason(OZContractErrorCodes.unauthorizedSigner),
+        'Unauthorized signer',
+      );
+      expect(
+        describeRejectionReason(OZContractErrorCodes.mathOverflow),
+        'Math overflow',
+      );
+      expect(
+        describeRejectionReason(OZContractErrorCodes.nameTooLong),
+        'Name too long',
+      );
     });
 
     test('falls back to a generic label for unknown codes', () {
@@ -72,70 +81,80 @@ void main() {
       expect(await deps.flow.pendingCount(), 2);
     });
 
-    test('propagates a CoordinationException when the server is unreachable',
-        () async {
-      final deps = makeInboxFlow(
-        coordination: FakeCoordinationClient(
-          listError: const CoordinationException('GET /requests failed: down'),
-        ),
-      );
+    test(
+      'propagates a CoordinationException when the server is unreachable',
+      () async {
+        final deps = makeInboxFlow(
+          coordination: FakeCoordinationClient(
+            listError: const CoordinationException(
+              'GET /requests failed: down',
+            ),
+          ),
+        );
 
-      await expectLater(
-        deps.flow.loadPending(),
-        throwsA(isA<CoordinationException>()),
-      );
-    });
+        await expectLater(
+          deps.flow.loadPending(),
+          throwsA(isA<CoordinationException>()),
+        );
+      },
+    );
   });
 
   group('ApprovalInboxFlow.approveRequest', () {
-    test('rebuilds the agent call verbatim, submits, and reports the hash back',
-        () async {
-      final args = transferArgsBase64();
-      final request = buildRequest(args: args);
-      final deps = makeInboxFlow(
-        coordination: FakeCoordinationClient(
-          pending: <CoordinationRequest>[request],
-        ),
-      );
-      deps.contractCall.result =
-          const OZTransactionResult(success: true, hash: 'TXHASH');
+    test(
+      'rebuilds the agent call verbatim, submits, and reports the hash back',
+      () async {
+        final args = transferArgsBase64();
+        final request = buildRequest(args: args);
+        final deps = makeInboxFlow(
+          coordination: FakeCoordinationClient(
+            pending: <CoordinationRequest>[request],
+          ),
+        );
+        deps.contractCall.result = const OZTransactionResult(
+          success: true,
+          hash: 'TXHASH',
+        );
 
-      final result = await deps.flow.approveRequest(request);
+        final result = await deps.flow.approveRequest(request);
 
-      // Submission used the exact target + function + decoded args.
-      expect(deps.contractCall.callCount, 1);
-      expect(deps.contractCall.lastTarget, fixtureTarget);
-      expect(deps.contractCall.lastTargetFn, 'transfer');
-      final reEncoded = deps.contractCall.lastTargetArgs!
-          .map((a) => a.toBase64EncodedXdrString())
-          .toList(growable: false);
-      expect(reEncoded, args);
+        // Submission used the exact target + function + decoded args.
+        expect(deps.contractCall.callCount, 1);
+        expect(deps.contractCall.lastTarget, fixtureTarget);
+        expect(deps.contractCall.lastTargetFn, 'transfer');
+        final reEncoded = deps.contractCall.lastTargetArgs!
+            .map((a) => a.toBase64EncodedXdrString())
+            .toList(growable: false);
+        expect(reEncoded, args);
 
-      // The on-chain hash was reported back to the coordination server.
-      expect(deps.coordination.lastApprovedId, request.id);
-      expect(deps.coordination.lastApprovedResultHash, 'TXHASH');
+        // The on-chain hash was reported back to the coordination server.
+        expect(deps.coordination.lastApprovedId, request.id);
+        expect(deps.coordination.lastApprovedResultHash, 'TXHASH');
 
-      expect(result.success, isTrue);
-      expect(result.hash, 'TXHASH');
-    });
+        expect(result.success, isTrue);
+        expect(result.hash, 'TXHASH');
+      },
+    );
 
-    test('returns an error and does not submit when no wallet is connected',
-        () async {
-      final request = buildRequest();
-      final deps = makeInboxFlow(
-        connected: false,
-        coordination: FakeCoordinationClient(
-          pending: <CoordinationRequest>[request],
-        ),
-      );
+    test(
+      'returns an error and does not submit when no wallet is connected',
+      () async {
+        final request = buildRequest();
+        final deps = makeInboxFlow(
+          connected: false,
+          coordination: FakeCoordinationClient(
+            pending: <CoordinationRequest>[request],
+          ),
+        );
 
-      final result = await deps.flow.approveRequest(request);
+        final result = await deps.flow.approveRequest(request);
 
-      expect(result.success, isFalse);
-      expect(result.error, contains('No wallet connected'));
-      expect(deps.contractCall.callCount, 0);
-      expect(deps.coordination.lastApprovedId, isNull);
-    });
+        expect(result.success, isFalse);
+        expect(result.error, contains('No wallet connected'));
+        expect(deps.contractCall.callCount, 0);
+        expect(deps.coordination.lastApprovedId, isNull);
+      },
+    );
 
     test('handles malformed encoded arguments gracefully', () async {
       final request = buildRequest(args: const <String>['!!!not-base64!!!']);
@@ -172,44 +191,95 @@ void main() {
       expect(deps.coordination.lastApprovedId, isNull);
     });
 
-    test('surfaces a cancelled passkey ceremony without reporting back',
-        () async {
-      final request = buildRequest();
-      final deps = makeInboxFlow(
-        coordination: FakeCoordinationClient(
-          pending: <CoordinationRequest>[request],
-        ),
-      );
-      deps.contractCall.error = const WebAuthnCancelled();
+    test(
+      'surfaces a cancelled passkey ceremony without reporting back',
+      () async {
+        final request = buildRequest();
+        final deps = makeInboxFlow(
+          coordination: FakeCoordinationClient(
+            pending: <CoordinationRequest>[request],
+          ),
+        );
+        deps.contractCall.error = const WebAuthnCancelled();
 
-      final result = await deps.flow.approveRequest(request);
+        final result = await deps.flow.approveRequest(request);
 
-      expect(result.success, isFalse);
-      expect(result.error, contains('cancelled'));
-      expect(deps.coordination.lastApprovedId, isNull);
-    });
+        expect(result.success, isFalse);
+        expect(result.error, contains('cancelled'));
+        expect(deps.coordination.lastApprovedId, isNull);
+      },
+    );
 
     test(
-        'preserves the on-chain hash when reporting the approval back fails',
-        () async {
-      final request = buildRequest();
-      final deps = makeInboxFlow(
-        coordination: FakeCoordinationClient(
-          pending: <CoordinationRequest>[request],
-          approveError:
-              const CoordinationException('approve returned 409', statusCode: 409),
-        ),
-      );
-      deps.contractCall.result =
-          const OZTransactionResult(success: true, hash: 'TXHASH');
+      'surfaces readable rule-selection error starting with demo sentence, '
+      'does not report back, and leaves request pending / hash store intact',
+      () async {
+        final request = buildRequest(id: 'req-rule-7003');
+        final deps = makeInboxFlow(
+          coordination: FakeCoordinationClient(
+            pending: <CoordinationRequest>[request],
+          ),
+        );
+        final sdkError = SmartAccountValidationException.invalidInput(
+          'contextRuleIds',
+          'multiple context rules match; choose one explicitly',
+        );
+        deps.contractCall.error = sdkError;
 
-      final result = await deps.flow.approveRequest(request);
+        final result = await deps.flow.approveRequest(request);
 
-      expect(result.success, isFalse);
-      // The transaction confirmed, so the hash is preserved for a manual retry.
-      expect(result.hash, 'TXHASH');
-      expect(result.error, contains('TXHASH'));
-    });
+        expect(result.success, isFalse);
+        expect(result.confirmedOnChain, isFalse);
+        expect(result.hash, isNull);
+        expect(
+          result.error,
+          equals('$contextRuleSelectionPrefix ${sdkError.message}'),
+        );
+        expect(result.error, startsWith(contextRuleSelectionPrefix));
+        expect(result.error, isNot(startsWith('Approval failed:')));
+        // Single error log entry retains the "Approval failed: " prefix.
+        final errorLogs = deps.logEntries
+            .where((e) => e.level == LogLevel.error)
+            .toList();
+        expect(errorLogs, hasLength(1));
+        expect(
+          errorLogs.single.message,
+          equals(
+            'Approval failed: $contextRuleSelectionPrefix ${sdkError.message}',
+          ),
+        );
+        // No report sent and request not recorded in confirmed-hash store.
+        expect(deps.coordination.lastApprovedId, isNull);
+        expect(deps.flow.isAwaitingReport(request.id), isFalse);
+      },
+    );
+
+    test(
+      'preserves the on-chain hash when reporting the approval back fails',
+      () async {
+        final request = buildRequest();
+        final deps = makeInboxFlow(
+          coordination: FakeCoordinationClient(
+            pending: <CoordinationRequest>[request],
+            approveError: const CoordinationException(
+              'approve returned 409',
+              statusCode: 409,
+            ),
+          ),
+        );
+        deps.contractCall.result = const OZTransactionResult(
+          success: true,
+          hash: 'TXHASH',
+        );
+
+        final result = await deps.flow.approveRequest(request);
+
+        expect(result.success, isFalse);
+        // The transaction confirmed, so the hash is preserved for a manual retry.
+        expect(result.hash, 'TXHASH');
+        expect(result.error, contains('TXHASH'));
+      },
+    );
   });
 
   group('ApprovalInboxFlow.rejectRequest', () {
@@ -221,8 +291,10 @@ void main() {
         ),
       );
 
-      final result =
-          await deps.flow.rejectRequest(request, note: '  looks malicious  ');
+      final result = await deps.flow.rejectRequest(
+        request,
+        note: '  looks malicious  ',
+      );
 
       expect(result.success, isTrue);
       expect(deps.coordination.lastRejectedId, request.id);
@@ -244,51 +316,54 @@ void main() {
       expect(deps.coordination.lastRejectedNote, isNull);
     });
 
-    test('returns a sanitised error when the server rejects the call',
-        () async {
-      final request = buildRequest();
-      final deps = makeInboxFlow(
-        coordination: FakeCoordinationClient(
-          pending: <CoordinationRequest>[request],
-          rejectError:
-              const CoordinationException('reject returned 409', statusCode: 409),
-        ),
-      );
+    test(
+      'returns a sanitised error when the server rejects the call',
+      () async {
+        final request = buildRequest();
+        final deps = makeInboxFlow(
+          coordination: FakeCoordinationClient(
+            pending: <CoordinationRequest>[request],
+            rejectError: const CoordinationException(
+              'reject returned 409',
+              statusCode: 409,
+            ),
+          ),
+        );
 
-      final result = await deps.flow.rejectRequest(request);
+        final result = await deps.flow.rejectRequest(request);
 
-      expect(result.success, isFalse);
-      expect(result.error, isNotNull);
-      expect(
-        deps.logEntries.any((e) => e.level == LogLevel.error),
-        isTrue,
-      );
-    });
+        expect(result.success, isFalse);
+        expect(result.error, isNotNull);
+        expect(deps.logEntries.any((e) => e.level == LogLevel.error), isTrue);
+      },
+    );
   });
 
   group('ApprovalInboxFlow.decodeCall (displayed == submitted)', () {
-    test('decodes the transfer recipient and the on-chain amount from the args, '
-        'not the untrusted server amount', () {
-      // transferArgsBase64 defaults to _fixtureRecipient and 105000000 base
-      // units (== 10.5 at 7 decimals).
-      final args = transferArgsBase64();
-      // The server-supplied display amount is a lie; it must not be used.
-      final request = buildRequest(args: args, amount: '999');
-      final decoded = makeInboxFlow().flow.decodeCall(request);
+    test(
+      'decodes the transfer recipient and the on-chain amount from the args, '
+      'not the untrusted server amount',
+      () {
+        // transferArgsBase64 defaults to _fixtureRecipient and 105000000 base
+        // units (== 10.5 at 7 decimals).
+        final args = transferArgsBase64();
+        // The server-supplied display amount is a lie; it must not be used.
+        final request = buildRequest(args: args, amount: '999');
+        final decoded = makeInboxFlow().flow.decodeCall(request);
 
-      expect(decoded.kind, DecodedCallKind.transfer);
-      expect(decoded.recipientLabel, 'Recipient');
-      expect(decoded.recipient, _fixtureRecipient);
-      expect(decoded.amountBaseUnits, BigInt.from(105000000));
-      // 105000000 at 7 decimals == 10.5, regardless of the server's '999'.
-      expect(decoded.amount, '10.5');
-      expect(decoded.amount, isNot('999'));
-    });
+        expect(decoded.kind, DecodedCallKind.transfer);
+        expect(decoded.recipientLabel, 'Recipient');
+        expect(decoded.recipient, _fixtureRecipient);
+        expect(decoded.amountBaseUnits, BigInt.from(105000000));
+        // 105000000 at 7 decimals == 10.5, regardless of the server's '999'.
+        expect(decoded.amount, '10.5');
+        expect(decoded.amount, isNot('999'));
+      },
+    );
 
     test('decodes a contract recipient back to its C-address', () {
       final args = transferArgsBase64(to: fixtureTarget);
-      final decoded =
-          makeInboxFlow().flow.decodeCall(buildRequest(args: args));
+      final decoded = makeInboxFlow().flow.decodeCall(buildRequest(args: args));
 
       expect(decoded.kind, DecodedCallKind.transfer);
       expect(decoded.recipient, fixtureTarget);
@@ -334,21 +409,24 @@ void main() {
   });
 
   group('ApprovalInboxFlow account scoping', () {
-    test('loadPending and pendingCount list only the connected account', () async {
-      // buildRequest defaults to smartAccount == fixtureSmartAccount, which is
-      // also the connectedAccount makeInboxFlow defaults to.
-      final mine = buildRequest(id: 'mine');
-      final other = buildRequest(id: 'other', smartAccount: fixtureTarget);
-      final deps = makeInboxFlow(
-        coordination: FakeCoordinationClient(
-          pending: <CoordinationRequest>[mine, other],
-        ),
-      );
+    test(
+      'loadPending and pendingCount list only the connected account',
+      () async {
+        // buildRequest defaults to smartAccount == fixtureSmartAccount, which is
+        // also the connectedAccount makeInboxFlow defaults to.
+        final mine = buildRequest(id: 'mine');
+        final other = buildRequest(id: 'other', smartAccount: fixtureTarget);
+        final deps = makeInboxFlow(
+          coordination: FakeCoordinationClient(
+            pending: <CoordinationRequest>[mine, other],
+          ),
+        );
 
-      final pending = await deps.flow.loadPending();
-      expect(pending.map((r) => r.id), <String>['mine']);
-      expect(await deps.flow.pendingCount(), 1);
-    });
+        final pending = await deps.flow.loadPending();
+        expect(pending.map((r) => r.id), <String>['mine']);
+        expect(await deps.flow.pendingCount(), 1);
+      },
+    );
 
     test('loadPending and pendingCount are empty when disconnected', () async {
       final deps = makeInboxFlow(
@@ -374,8 +452,10 @@ void main() {
           pending: <CoordinationRequest>[request],
         ),
       );
-      deps.contractCall.result =
-          const OZTransactionResult(success: true, hash: 'TXHASH');
+      deps.contractCall.result = const OZTransactionResult(
+        success: true,
+        hash: 'TXHASH',
+      );
 
       final result = await deps.flow.approveRequest(request);
 
@@ -387,46 +467,56 @@ void main() {
       expect(deps.coordination.lastApprovedId, isNull);
     });
 
-    test('aborts without submitting when the re-fetched status is not pending',
-        () async {
-      final request = buildRequest();
-      final deps = makeInboxFlow(
-        coordination: FakeCoordinationClient(
-          pending: <CoordinationRequest>[request],
-          // The inbox copy is stale; the server now reports it resolved.
-          onGetRequest: (_) =>
-              buildRequest(id: request.id, status: 'approved'),
-        ),
-      );
-      deps.contractCall.result =
-          const OZTransactionResult(success: true, hash: 'TXHASH');
+    test(
+      'aborts without submitting when the re-fetched status is not pending',
+      () async {
+        final request = buildRequest();
+        final deps = makeInboxFlow(
+          coordination: FakeCoordinationClient(
+            pending: <CoordinationRequest>[request],
+            // The inbox copy is stale; the server now reports it resolved.
+            onGetRequest: (_) =>
+                buildRequest(id: request.id, status: 'approved'),
+          ),
+        );
+        deps.contractCall.result = const OZTransactionResult(
+          success: true,
+          hash: 'TXHASH',
+        );
 
-      final result = await deps.flow.approveRequest(request);
+        final result = await deps.flow.approveRequest(request);
 
-      expect(result.success, isFalse);
-      expect(result.error, contains('no longer pending'));
-      expect(deps.contractCall.callCount, 0);
-      expect(deps.coordination.lastApprovedId, isNull);
-    });
+        expect(result.success, isFalse);
+        expect(result.error, contains('no longer pending'));
+        expect(deps.contractCall.callCount, 0);
+        expect(deps.coordination.lastApprovedId, isNull);
+      },
+    );
 
-    test('aborts without submitting when the pre-submit re-check fails',
-        () async {
-      final request = buildRequest();
-      final deps = makeInboxFlow(
-        coordination: FakeCoordinationClient(
-          pending: <CoordinationRequest>[request],
-          getError: const CoordinationException('GET /requests/x failed: down'),
-        ),
-      );
-      deps.contractCall.result =
-          const OZTransactionResult(success: true, hash: 'TXHASH');
+    test(
+      'aborts without submitting when the pre-submit re-check fails',
+      () async {
+        final request = buildRequest();
+        final deps = makeInboxFlow(
+          coordination: FakeCoordinationClient(
+            pending: <CoordinationRequest>[request],
+            getError: const CoordinationException(
+              'GET /requests/x failed: down',
+            ),
+          ),
+        );
+        deps.contractCall.result = const OZTransactionResult(
+          success: true,
+          hash: 'TXHASH',
+        );
 
-      final result = await deps.flow.approveRequest(request);
+        final result = await deps.flow.approveRequest(request);
 
-      expect(result.success, isFalse);
-      expect(deps.contractCall.callCount, 0);
-      expect(deps.coordination.lastApprovedId, isNull);
-    });
+        expect(result.success, isFalse);
+        expect(deps.contractCall.callCount, 0);
+        expect(deps.coordination.lastApprovedId, isNull);
+      },
+    );
   });
 
   group('ApprovalInboxFlow report retry (double-spend safety)', () {
@@ -435,12 +525,16 @@ void main() {
       final request = buildRequest();
       final fake = FakeCoordinationClient(
         pending: <CoordinationRequest>[request],
-        approveError:
-            const CoordinationException('report failed', statusCode: 500),
+        approveError: const CoordinationException(
+          'report failed',
+          statusCode: 500,
+        ),
       );
       final deps = makeInboxFlow(coordination: fake);
-      deps.contractCall.result =
-          const OZTransactionResult(success: true, hash: 'TXHASH');
+      deps.contractCall.result = const OZTransactionResult(
+        success: true,
+        hash: 'TXHASH',
+      );
 
       final first = await deps.flow.approveRequest(request);
       expect(first.success, isFalse);
@@ -454,49 +548,64 @@ void main() {
       final retried = await deps.flow.retryReport(request);
       expect(retried.success, isTrue);
       expect(retried.hash, 'TXHASH');
-      expect(deps.contractCall.callCount, 1); // contractCall invoked exactly once
+      expect(
+        deps.contractCall.callCount,
+        1,
+      ); // contractCall invoked exactly once
       expect(fake.lastApprovedId, request.id);
       expect(fake.lastApprovedResultHash, 'TXHASH');
       expect(deps.flow.isAwaitingReport(request.id), isFalse);
     });
 
-    test('a re-tapped approve after confirmation reports instead of re-submitting',
-        () async {
-      final request = buildRequest();
-      final fake = FakeCoordinationClient(
-        pending: <CoordinationRequest>[request],
-        approveError:
-            const CoordinationException('report failed', statusCode: 500),
-      );
-      final deps = makeInboxFlow(coordination: fake);
-      deps.contractCall.result =
-          const OZTransactionResult(success: true, hash: 'TXHASH');
+    test(
+      'a re-tapped approve after confirmation reports instead of re-submitting',
+      () async {
+        final request = buildRequest();
+        final fake = FakeCoordinationClient(
+          pending: <CoordinationRequest>[request],
+          approveError: const CoordinationException(
+            'report failed',
+            statusCode: 500,
+          ),
+        );
+        final deps = makeInboxFlow(coordination: fake);
+        deps.contractCall.result = const OZTransactionResult(
+          success: true,
+          hash: 'TXHASH',
+        );
 
-      await deps.flow.approveRequest(request); // confirms, report fails
-      expect(deps.contractCall.callCount, 1);
+        await deps.flow.approveRequest(request); // confirms, report fails
+        expect(deps.contractCall.callCount, 1);
 
-      fake.approveError = null;
-      final again = await deps.flow.approveRequest(request); // user re-taps
-      expect(again.success, isTrue);
-      expect(again.hash, 'TXHASH');
-      expect(deps.contractCall.callCount, 1); // NOT re-submitted
-    });
+        fake.approveError = null;
+        final again = await deps.flow.approveRequest(request); // user re-taps
+        expect(again.success, isTrue);
+        expect(again.hash, 'TXHASH');
+        expect(deps.contractCall.callCount, 1); // NOT re-submitted
+      },
+    );
 
     test('retryReport treats a 409 (already resolved) as success', () async {
       final request = buildRequest();
       final fake = FakeCoordinationClient(
         pending: <CoordinationRequest>[request],
-        approveError:
-            const CoordinationException('report failed', statusCode: 500),
+        approveError: const CoordinationException(
+          'report failed',
+          statusCode: 500,
+        ),
       );
       final deps = makeInboxFlow(coordination: fake);
-      deps.contractCall.result =
-          const OZTransactionResult(success: true, hash: 'TXHASH');
+      deps.contractCall.result = const OZTransactionResult(
+        success: true,
+        hash: 'TXHASH',
+      );
 
       await deps.flow.approveRequest(request); // confirms, first report fails
 
-      fake.approveError =
-          const CoordinationException('already resolved', statusCode: 409);
+      fake.approveError = const CoordinationException(
+        'already resolved',
+        statusCode: 409,
+      );
       final retried = await deps.flow.retryReport(request);
 
       expect(retried.success, isTrue);
@@ -504,62 +613,67 @@ void main() {
       expect(deps.flow.isAwaitingReport(request.id), isFalse);
     });
 
-    test('a confirmed tx with no hash is not treated as a re-submittable failure',
-        () async {
-      final request = buildRequest();
-      final deps = makeInboxFlow(
-        coordination: FakeCoordinationClient(
-          pending: <CoordinationRequest>[request],
-        ),
-      );
-      // A confirmed result with no hash (hash defaults to null).
-      deps.contractCall.result = const OZTransactionResult(success: true);
+    test(
+      'a confirmed tx with no hash is not treated as a re-submittable failure',
+      () async {
+        final request = buildRequest();
+        final deps = makeInboxFlow(
+          coordination: FakeCoordinationClient(
+            pending: <CoordinationRequest>[request],
+          ),
+        );
+        // A confirmed result with no hash (hash defaults to null).
+        deps.contractCall.result = const OZTransactionResult(success: true);
 
-      final result = await deps.flow.approveRequest(request);
-      expect(result.success, isFalse);
-      expect(result.confirmedOnChain, isTrue);
-      expect(result.hash, isNull);
-      expect(deps.contractCall.callCount, 1);
+        final result = await deps.flow.approveRequest(request);
+        expect(result.success, isFalse);
+        expect(result.confirmedOnChain, isTrue);
+        expect(result.hash, isNull);
+        expect(deps.contractCall.callCount, 1);
 
-      // Re-tapping must not re-submit even though the hash was empty.
-      final again = await deps.flow.approveRequest(request);
-      expect(again.success, isFalse);
-      expect(deps.contractCall.callCount, 1);
-      // Nothing to report: there is no hash to send.
-      expect(deps.flow.isAwaitingReport(request.id), isFalse);
-    });
+        // Re-tapping must not re-submit even though the hash was empty.
+        final again = await deps.flow.approveRequest(request);
+        expect(again.success, isFalse);
+        expect(deps.contractCall.callCount, 1);
+        // Nothing to report: there is no hash to send.
+        expect(deps.flow.isAwaitingReport(request.id), isFalse);
+      },
+    );
   });
 
   group('ApprovalInboxFlow concurrency', () {
-    test('a second concurrent approve throws StateError without re-submitting',
-        () async {
-      final request = buildRequest();
-      final fake = FakeCoordinationClient(
-        pending: <CoordinationRequest>[request],
-      );
-      final container = ProviderContainer();
-      addTearDown(container.dispose);
-      final activityLog = container.read(activityLogProvider.notifier);
-      final blocking = _BlockingContractCall();
-      final flow = ApprovalInboxFlow(
-        coordination: fake,
-        activityLog: activityLog,
-        resolveContractCall: () => blocking,
-        resolveConnectedAccount: () => fixtureSmartAccount,
-      );
+    test(
+      'a second concurrent approve throws StateError without re-submitting',
+      () async {
+        final request = buildRequest();
+        final fake = FakeCoordinationClient(
+          pending: <CoordinationRequest>[request],
+        );
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+        final activityLog = container.read(activityLogProvider.notifier);
+        final blocking = _BlockingContractCall();
+        final flow = ApprovalInboxFlow(
+          coordination: fake,
+          activityLog: activityLog,
+          resolveContractCall: () => blocking,
+          resolveConnectedAccount: () => fixtureSmartAccount,
+        );
 
-      final firstFuture = flow.approveRequest(request); // in flight, blocked
-      await expectLater(
-        flow.approveRequest(request),
-        throwsA(isA<StateError>()),
-      );
+        final firstFuture = flow.approveRequest(request); // in flight, blocked
+        await expectLater(
+          flow.approveRequest(request),
+          throwsA(isA<StateError>()),
+        );
 
-      blocking.completer
-          .complete(const OZTransactionResult(success: true, hash: 'H'));
-      final first = await firstFuture;
-      expect(first.success, isTrue);
-      expect(blocking.callCount, 1);
-    });
+        blocking.completer.complete(
+          const OZTransactionResult(success: true, hash: 'H'),
+        );
+        final first = await firstFuture;
+        expect(first.success, isTrue);
+        expect(blocking.callCount, 1);
+      },
+    );
   });
 }
 

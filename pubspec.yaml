@@ -108,3 +108,9 @@ flutter:
 
   assets:
     - assets/wasm/
+
+dependency_overrides:
+  stellar_flutter_sdk:
+    git:
+      url: https://github.com/Soneso/stellar_flutter_sdk.git
+      ref: oz-hardening

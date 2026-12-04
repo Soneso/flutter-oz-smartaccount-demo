@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:meta/meta.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
@@ -7,74 +9,78 @@ import '../wallet/external_signer_manager_adapter.dart';
 import '../wallet/wallet_connector.dart';
 
 // ---------------------------------------------------------------------------
-// Connection state
+// Connection state & snapshots
 // ---------------------------------------------------------------------------
+
+/// Live connection snapshot read from an [OZSmartAccountKit] (or test double).
+///
+/// Both fields are null when no wallet is connected. A headless connection
+/// carries a non-null [contractId] with a null [credentialId].
+typedef KitConnectionSnapshot = ({String? contractId, String? credentialId});
+
+/// Reader returning the active kit's live connection snapshot.
+typedef KitConnectionReader = KitConnectionSnapshot Function();
+
+/// Account identity paired with its monotonic connection generation.
+///
+/// Used by account-scoped observers (such as the approval-inbox badge) to
+/// reject stale async writes after a switch or disconnect, including an
+/// A -> B -> A transition.
+typedef ConnectionScope = ({String? contractId, int generation});
 
 /// Snapshot of the current wallet connection.
 ///
 /// Immutable value; the notifier replaces it atomically on each change.
+/// Mirrors the kit's confirmed connection state without a separate
+/// "connected but undeployed" flag.
 @immutable
 final class WalletConnectionState {
   const WalletConnectionState({
     required this.isConnected,
-    required this.isDeployed,
     this.contractId,
     this.credentialId,
     this.xlmBalance,
     this.demoTokenContractId,
     this.demoTokenBalance,
+    this.connectionGeneration = 0,
   });
 
-  /// True when a wallet credential has been loaded and the kit is active.
+  /// True when the kit has an active confirmed wallet connection.
   final bool isConnected;
-
-  /// True when the smart account contract is confirmed deployed on-chain.
-  final bool isDeployed;
 
   /// The connected wallet's C-address, null when disconnected.
   final String? contractId;
 
-  /// The active WebAuthn credential ID (Base64URL), null when disconnected.
+  /// The active WebAuthn credential ID (Base64URL), null when disconnected or
+  /// connected headlessly.
   final String? credentialId;
 
   /// The connected wallet's XLM balance display string, null when unknown.
   final String? xlmBalance;
 
-  /// The DEMO token contract address, null when not yet deployed.
+  /// The DEMO token contract address, null when not yet derived/deployed.
   final String? demoTokenContractId;
 
   /// The connected wallet's DEMO balance display string, null when unknown.
   final String? demoTokenBalance;
 
+  /// Monotonic counter incremented whenever [contractId] changes (connect,
+  /// disconnect, or switch to another contract).
+  final int connectionGeneration;
+
+  /// Account scope combining [contractId] and [connectionGeneration].
+  ConnectionScope get connectionScope =>
+      (contractId: contractId, generation: connectionGeneration);
+
   /// Returns a disconnected, empty state.
   const WalletConnectionState.disconnected()
-      : isConnected = false,
-        isDeployed = false,
-        contractId = null,
-        credentialId = null,
-        xlmBalance = null,
-        demoTokenContractId = null,
-        demoTokenBalance = null;
-
-  WalletConnectionState copyWith({
-    bool? isConnected,
-    bool? isDeployed,
-    String? contractId,
-    String? credentialId,
-    String? xlmBalance,
-    String? demoTokenContractId,
-    String? demoTokenBalance,
-  }) {
-    return WalletConnectionState(
-      isConnected: isConnected ?? this.isConnected,
-      isDeployed: isDeployed ?? this.isDeployed,
-      contractId: contractId ?? this.contractId,
-      credentialId: credentialId ?? this.credentialId,
-      xlmBalance: xlmBalance ?? this.xlmBalance,
-      demoTokenContractId: demoTokenContractId ?? this.demoTokenContractId,
-      demoTokenBalance: demoTokenBalance ?? this.demoTokenBalance,
-    );
-  }
+    : isConnected = false,
+      contractId = null,
+      credentialId = null,
+      xlmBalance = null,
+      demoTokenContractId = null,
+      demoTokenBalance = null,
+      connectionGeneration = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -146,43 +152,76 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
   /// and renders a red banner when non-null.
   String? bootstrapError;
 
+  // ---- Connection-flow async lock (per provider container) ----
+
+  /// FIFO tail serializing connection-changing flows (creation, connect
+  /// variants, pending deployments, and disconnect) for this container.
+  Future<void> _connectionLockTail = Future<void>.value();
+
+  /// Runs [action] exclusively under this container's connection-flow lock.
+  ///
+  /// Non-reentrant: acquire only at the outermost connection-changing entry
+  /// point. Always releases on normal return or exception.
+  Future<T> runConnectionFlow<T>(Future<T> Function() action) async {
+    final previous = _connectionLockTail;
+    final release = Completer<void>();
+    _connectionLockTail = release.future;
+    await previous;
+    try {
+      return await action();
+    } finally {
+      release.complete();
+    }
+  }
+
   // ---- State mutations ----
 
-  /// Records a successful wallet connection.
+  /// Reads the active kit's connection snapshot.
   ///
-  /// [contractId] is the C-address of the smart account contract.
-  /// [credentialId] is the Base64URL credential ID for the active passkey.
-  /// [isDeployed] indicates whether the contract is confirmed on-chain.
-  void setConnected({
-    required String contractId,
-    required String credentialId,
-    required bool isDeployed,
-  }) {
+  /// Returns `(contractId: null, credentialId: null)` unless [kit] is non-null
+  /// and reports `isConnected == true`.
+  KitConnectionSnapshot readKitConnection() {
+    final currentKit = kit;
+    if (currentKit != null && currentKit.isConnected) {
+      return (
+        contractId: currentKit.contractId,
+        credentialId: currentKit.credentialId,
+      );
+    }
+    return (contractId: null, credentialId: null);
+  }
+
+  /// Mirrors a kit connection into [state].
+  ///
+  /// - A null [contractId] disconnects and clears both IDs.
+  /// - A non-null [contractId] connects and preserves nullable [credentialId].
+  /// - XLM and DEMO balances are cleared when [contractId] changes or becomes
+  ///   null, and preserved when [contractId] is unchanged.
+  /// - [WalletConnectionState.demoTokenContractId] is always preserved as
+  ///   environment configuration.
+  void applyConnection(String? contractId, String? credentialId) {
+    final nextContractId = contractId;
+    final nextCredentialId = nextContractId != null ? credentialId : null;
+    final contractChanged = state.contractId != nextContractId;
+    final clearWalletData = nextContractId == null || contractChanged;
     state = WalletConnectionState(
-      isConnected: true,
-      isDeployed: isDeployed,
-      contractId: contractId,
-      credentialId: credentialId,
-      xlmBalance: state.xlmBalance,
+      isConnected: nextContractId != null,
+      contractId: nextContractId,
+      credentialId: nextCredentialId,
+      xlmBalance: clearWalletData ? null : state.xlmBalance,
       demoTokenContractId: state.demoTokenContractId,
-      demoTokenBalance: state.demoTokenBalance,
+      demoTokenBalance: clearWalletData ? null : state.demoTokenBalance,
+      connectionGeneration: contractChanged
+          ? state.connectionGeneration + 1
+          : state.connectionGeneration,
     );
   }
 
-  /// Records a wallet disconnection. Preserves [demoTokenContractId] since
-  /// the DEMO token is a property of the demo environment (deterministic
-  /// address), not of the wallet connection.
-  void setDisconnected() {
-    state = WalletConnectionState(
-      isConnected: false,
-      isDeployed: false,
-      demoTokenContractId: state.demoTokenContractId,
-    );
-  }
-
-  /// Updates the on-chain deployment status of the current contract.
-  void updateDeployed(bool isDeployed) {
-    state = state.copyWith(isDeployed: isDeployed);
+  /// Reconciles [state] with [kit]'s live connection (or disconnects when
+  /// [kit] is null).
+  void syncConnection() {
+    final snapshot = readKitConnection();
+    applyConnection(snapshot.contractId, snapshot.credentialId);
   }
 
   /// Returns a snapshot of the current [WalletConnectionState].
@@ -198,19 +237,43 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
   /// that need to rebuild when the kit transitions from null to set.
   bool get hasKit => kit != null;
 
-  /// Updates the XLM balance display string.
+  /// Updates the XLM balance display string (null clears it).
   void updateXlmBalance(String? balance) {
-    state = state.copyWith(xlmBalance: balance);
+    state = WalletConnectionState(
+      isConnected: state.isConnected,
+      contractId: state.contractId,
+      credentialId: state.credentialId,
+      xlmBalance: balance,
+      demoTokenContractId: state.demoTokenContractId,
+      demoTokenBalance: state.demoTokenBalance,
+      connectionGeneration: state.connectionGeneration,
+    );
   }
 
-  /// Records the DEMO token contract address once it is deployed.
+  /// Records the DEMO token contract address (null clears it).
   void updateDemoTokenContract(String? contractId) {
-    state = state.copyWith(demoTokenContractId: contractId);
+    state = WalletConnectionState(
+      isConnected: state.isConnected,
+      contractId: state.contractId,
+      credentialId: state.credentialId,
+      xlmBalance: state.xlmBalance,
+      demoTokenContractId: contractId,
+      demoTokenBalance: state.demoTokenBalance,
+      connectionGeneration: state.connectionGeneration,
+    );
   }
 
-  /// Updates the DEMO token balance display string.
+  /// Updates the DEMO token balance display string (null clears it).
   void updateDemoTokenBalance(String? balance) {
-    state = state.copyWith(demoTokenBalance: balance);
+    state = WalletConnectionState(
+      isConnected: state.isConnected,
+      contractId: state.contractId,
+      credentialId: state.credentialId,
+      xlmBalance: state.xlmBalance,
+      demoTokenContractId: state.demoTokenContractId,
+      demoTokenBalance: balance,
+      connectionGeneration: state.connectionGeneration,
+    );
   }
 
   // ---- External signer manager ----
@@ -278,9 +341,16 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
     // Emit a state change so widgets that observe demoStateProvider rebuild.
     // The bootstrapError field is not part of WalletConnectionState; we
     // emit the current state unchanged to trigger a rebuild cycle.
-    state = state.copyWith();
+    state = WalletConnectionState(
+      isConnected: state.isConnected,
+      contractId: state.contractId,
+      credentialId: state.credentialId,
+      xlmBalance: state.xlmBalance,
+      demoTokenContractId: state.demoTokenContractId,
+      demoTokenBalance: state.demoTokenBalance,
+      connectionGeneration: state.connectionGeneration,
+    );
   }
-
 }
 
 // ---------------------------------------------------------------------------
@@ -294,5 +364,5 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
 /// drives UI rebuilds.
 final demoStateProvider =
     NotifierProvider<DemoStateNotifier, WalletConnectionState>(
-  DemoStateNotifier.new,
-);
+      DemoStateNotifier.new,
+    );

@@ -46,10 +46,9 @@ sealed class DemoTokenServiceException implements Exception {
   final Object? cause;
 
   @override
-  String toString() =>
-      cause != null
-          ? '$runtimeType: $message (cause: $cause)'
-          : '$runtimeType: $message';
+  String toString() => cause != null
+      ? '$runtimeType: $message (cause: $cause)'
+      : '$runtimeType: $message';
 
   /// Thrown when the service is used against a non-testnet network.
   ///
@@ -66,20 +65,18 @@ sealed class DemoTokenServiceException implements Exception {
   }) = _AddressMismatchException;
 
   /// Thrown when a Soroban RPC call fails during token deployment or minting.
-  factory DemoTokenServiceException.rpcError(
-    String detail, {
-    Object? cause,
-  }) = _RpcErrorException;
+  factory DemoTokenServiceException.rpcError(String detail, {Object? cause}) =
+      _RpcErrorException;
 }
 
 final class _NotTestnetException extends DemoTokenServiceException {
   const _NotTestnetException(String actual)
-      : super(
-          'DemoTokenService is testnet-only. '
-          'Expected network passphrase: "${config.networkPassphrase}". '
-          'Got: "$actual". '
-          'Switch your SDK config to testnet before using DemoTokenService.',
-        );
+    : super(
+        'DemoTokenService is testnet-only. '
+        'Expected network passphrase: "${config.networkPassphrase}". '
+        'Got: "$actual". '
+        'Switch your SDK config to testnet before using DemoTokenService.',
+      );
 }
 
 final class _AddressMismatchException extends DemoTokenServiceException {
@@ -87,10 +84,10 @@ final class _AddressMismatchException extends DemoTokenServiceException {
     required String expected,
     required String actual,
   }) : super(
-          'Deployed token contract address ($actual) does not match the '
-          'pre-derived deterministic address ($expected). '
-          'This is a bug in the salt/deployer derivation logic.',
-        );
+         'Deployed token contract address ($actual) does not match the '
+         'pre-derived deterministic address ($expected). '
+         'This is a bug in the salt/deployer derivation logic.',
+       );
 }
 
 final class _RpcErrorException extends DemoTokenServiceException {
@@ -144,11 +141,9 @@ class DemoTokenService {
   ///
   /// Throws [DemoTokenServiceException.notTestnet] immediately if
   /// [networkPassphrase] is not the Stellar testnet passphrase.
-  DemoTokenService({
-    required String rpcUrl,
-    required String networkPassphrase,
-  }) : _rpcUrl = rpcUrl,
-       _networkPassphrase = networkPassphrase {
+  DemoTokenService({required String rpcUrl, required String networkPassphrase})
+    : _rpcUrl = rpcUrl,
+      _networkPassphrase = networkPassphrase {
     // Hard-fail at construction time so the error surfaces immediately,
     // not on the first async network call.
     if (networkPassphrase != config.networkPassphrase) {
@@ -198,8 +193,10 @@ class DemoTokenService {
       await Future<void>.delayed(const Duration(seconds: 5));
     }
 
-    final alreadyExisted =
-        await _contractExistsOnChain(server, tokenContractId);
+    final alreadyExisted = await _contractExistsOnChain(
+      server,
+      tokenContractId,
+    );
 
     if (!alreadyExisted) {
       final wasmBytes = await loadTokenContractWasm();
@@ -241,9 +238,7 @@ class DemoTokenService {
   /// same output on every platform.
   static String deriveContractAddress() {
     final kp = _deriveAdminKeyPair();
-    return _deriveTokenContractAddress(
-      deployerPublicKey: kp.accountId,
-    );
+    return _deriveTokenContractAddress(deployerPublicKey: kp.accountId);
   }
 
   // ---------------------------------------------------------------------------
@@ -456,7 +451,8 @@ class DemoTokenService {
     }
 
     // Apply simulation results (footprint, fees, auth entries).
-    final authEntries = simResponse.getSorobanAuth() ?? <SorobanAuthorizationEntry>[];
+    final authEntries =
+        simResponse.getSorobanAuth() ?? <SorobanAuthorizationEntry>[];
     // Sign any auth entries that belong to the admin keypair.
     for (final entry in authEntries) {
       if (_entryNeedsSignature(entry, adminId)) {
@@ -465,17 +461,17 @@ class DemoTokenService {
     }
 
     // Build a new operation with the signed auth entries.
-    final signedOp = InvokeHostFuncOpBuilder(hostFunction, auth: authEntries)
-        .build();
+    final signedOp = InvokeHostFuncOpBuilder(
+      hostFunction,
+      auth: authEntries,
+    ).build();
     final preparedTx = _applySimulationToOp(tx, signedOp, simResponse);
     preparedTx.sign(adminKeyPair, Network(_networkPassphrase));
     await _submitAndPoll(server, preparedTx);
 
     // Return the pre-derived address — Soroban does not return it in the
     // transaction result in a convenient form.
-    return _deriveTokenContractAddress(
-      deployerPublicKey: adminId,
-    );
+    return _deriveTokenContractAddress(deployerPublicKey: adminId);
   }
 
   /// Mints [config.demoTokenMintAmount] DEMO to [recipientContractId].
@@ -518,15 +514,18 @@ class DemoTokenService {
     }
 
     // Apply auth entries from simulation (admin authorization required for mint).
-    final authEntries = simResponse.getSorobanAuth() ?? <SorobanAuthorizationEntry>[];
+    final authEntries =
+        simResponse.getSorobanAuth() ?? <SorobanAuthorizationEntry>[];
     for (final entry in authEntries) {
       if (_entryNeedsSignature(entry, adminId)) {
         entry.sign(adminKeyPair, Network(_networkPassphrase));
       }
     }
 
-    final signedOp = InvokeHostFuncOpBuilder(hostFunction, auth: authEntries)
-        .build();
+    final signedOp = InvokeHostFuncOpBuilder(
+      hostFunction,
+      auth: authEntries,
+    ).build();
     final preparedTx = _applySimulationToOp(tx, signedOp, simResponse);
     preparedTx.sign(adminKeyPair, Network(_networkPassphrase));
     await _submitAndPoll(server, preparedTx);
@@ -584,10 +583,7 @@ class DemoTokenService {
   /// arm) and yields null for source-account credentials. Only entries whose
   /// address is the given G-address need to be signed by that keypair;
   /// contract-type credentials are handled on-chain by the contract itself.
-  bool _entryNeedsSignature(
-    SorobanAuthorizationEntry entry,
-    String accountId,
-  ) {
+  bool _entryNeedsSignature(SorobanAuthorizationEntry entry, String accountId) {
     final addrCreds = entry.credentials.innerAddressCredentials;
     if (addrCreds == null) return false;
     final address = addrCreds.address;
@@ -639,7 +635,6 @@ class DemoTokenService {
         msg.contains('duplicate') ||
         msg.contains('exists');
   }
-
 }
 
 // ---------------------------------------------------------------------------
@@ -680,9 +675,10 @@ final class DemoTokenServiceAdapter implements DemoTokenServiceType {
 
 /// Orchestrates the DEMO-token deploy + mint for [recipientContractId].
 ///
-/// Used by both the wallet-creation auto-deploy path and the main-screen
-/// Deploy Now path so both report identical activity-log lines, write the
-/// same demo-state updates, and chain the same balance refresh on success.
+/// Used by the wallet-creation auto-deploy path and both pending-deployment
+/// entry points (creation result and Connect Wallet → Pending Deployments) so
+/// they report identical activity-log lines, write the same demo-state
+/// updates, and chain the same balance refresh on success.
 ///
 /// Returns the DEMO balance string after the post-mint refresh, or null when:
 /// - [service] is null (caller chose to skip provisioning), OR
@@ -715,6 +711,8 @@ Future<String?> provisionDemoTokens({
     );
     await onRefreshBalances();
     return demoState.currentState.demoTokenBalance;
+  } on WebAuthnCancelled {
+    rethrow;
   } catch (e) {
     final detail = e is DemoTokenServiceException
         ? e.message

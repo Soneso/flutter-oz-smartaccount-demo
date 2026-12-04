@@ -3,8 +3,9 @@
 This is the authoritative guide for running the full agent-signer flow: an
 autonomous agent acts under a scoped, user-delegated authority; its over-limit
 call is rejected on-chain; it escalates to a coordination server; the user
-reviews and approves in the demo; the call is re-submitted under the user's
-Default rule; and the agent learns the outcome.
+reviews and approves in the demo; the call is signed with the owner's passkey
+while the SDK selects the authorizing context rule; and the agent learns the
+outcome.
 
 Five pieces cooperate. Read the component docs for the detail behind each:
 
@@ -49,6 +50,7 @@ are produced during the flow and copied between processes.
 
 | Value | Coordination server | Reference agent | Demo app | Must agree because |
 |-------|---------------------|-----------------|----------|--------------------|
+| Account builds | (n/a) | `AgentDefaults.acceptedWasmHashes` plus a custom `AGENT_ACCOUNT_WASM_HASH` | `acceptedWasmHashes` | both accept current `c514d35e...` (v0.8.0, `preimageV1`) and `86b49fe0...` (v0.7.0, `legacyConcat` via `authDigestSchemes`) |
 | Coordination URL | bind `0.0.0.0:$PORT` (`--port`, default 8787) | `AGENT_COORDINATION_URL` | `--dart-define=COORDINATION_URL` | agent posts and demo polls the same server |
 | Coordination token | `COORDINATION_TOKEN` / `--token` (required) | `AGENT_COORDINATION_TOKEN` | `--dart-define=COORDINATION_TOKEN` | every `/requests*` call is bearer-authenticated |
 | Agent seed | — | `AGENT_SECRET_SEED` (raw 64-char hex, secret) | — | the agent signs with this key |
@@ -61,8 +63,11 @@ are produced during the flow and copied between processes.
 | Network passphrase | — | `AGENT_NETWORK_PASSPHRASE` | `networkPassphrase` | same network (default matches) |
 | Relayer URL | — | `AGENT_RELAYER_URL` | `defaultRelayerUrl` | gasless submission via the same relayer (default matches) |
 
-The agent's static network/verifier/token defaults already mirror the demo, so a
-normal run only sets the per-run identity values plus an over-cap `AGENT_AMOUNT`.
+The agent's static network/verifier/token defaults and accepted builds mirror
+the demo. A custom `accountWasmHash` outside the SDK built-in table requires an
+entry in `AgentDefaults.authDigestSchemes`; otherwise kit construction fails
+with the SDK's `authDigestSchemes` message. A normal run only sets the per-run
+identity values plus an over-cap `AGENT_AMOUNT`.
 
 ## Step 0 — Start the coordination server (preflight)
 
@@ -132,12 +137,16 @@ spend, and expires on its own. The mechanics are in
 
 Copy the value the agent needs from the demo's wallet status card: the account
 **Contract address** (`C...`). The agent connects headlessly by contract
-address alone — it holds no passkey credential.
+address alone: it holds no passkey credential. Connection verifies deployment
+and accepted code; a refused build raises `SmartAccountWalletCodeNotAccepted`
+(2005) and aborts the run without escalation.
 
 ## Step 3 — Configure and run the agent so its call is rejected
 
 Set `AGENT_AMOUNT` ABOVE the cap from step 2 so the spending-limit policy
-rejects the call. The agent escalates the rejection and polls:
+rejects the call. The agent escalates the rejection and polls. A rule-selection
+(7003) or accepted-code (2005) refusal during the scoped call returns
+`AgentCallFailed` without escalation:
 
 ```sh
 cd reference_agent
@@ -161,17 +170,21 @@ In the demo, tap the **bell** in the app bar to open the approval inbox:
 
 1. The pending escalation appears with the decoded call (target, function,
    from/to addresses, amount) and the rejection reason.
-2. **Approve** it. The demo re-submits the same call under the user's **Default
-   rule** with the passkey, gasless via the relayer, and reports the resulting
-   transaction hash back to the coordination server.
+2. **Approve** it. The demo rebuilds the exact call, signs with the owner's
+   passkey, and lets the SDK select the authorizing context rule (gasless via
+   the relayer), then reports the resulting transaction hash back to the
+   coordination server. Within a signer-matching tier, a specific rule wins
+   over Default; a lone candidate is chosen regardless of signers. If the SDK
+   cannot select one rule (error 7003), this transaction is not submitted and
+   the inbox request stays pending.
 
 ## Step 5 — The agent learns the outcome
 
 The agent's poll sees the request resolve to `approved` with the `resultHash`
 and returns `AgentEscalationApproved`. The agent does NOT re-submit — the demo
-did, under the Default rule. (A rejection in the inbox returns
-`AgentEscalationRejected`; no resolution within the poll budget returns
-`AgentEscalationPending`.)
+signed with the owner's passkey and the SDK selected the authorizing rule. (A
+rejection in the inbox returns `AgentEscalationRejected`; no resolution within
+the poll budget returns `AgentEscalationPending`.)
 
 ## Running the demo
 
@@ -222,11 +235,13 @@ The agent (typically on the same machine as the server) keeps
   The server's `--token`/`COORDINATION_TOKEN`, the agent's
   `AGENT_COORDINATION_TOKEN`, and the demo's
   `--dart-define=COORDINATION_TOKEN` must be identical.
-- **Account mismatch / agent cannot connect or sign.** `AGENT_SMART_ACCOUNT`
-  must be the exact "Contract address" of the account you delegated on in
-  step 2, and the agent's 64-hex public key (from `AGENT_SECRET_SEED`) must be
-  the key you pasted into Delegate-to-agent. Re-derive it with
-  `AGENT_PRINT_KEY=true` (step 1).
+- **Account mismatch / agent cannot connect or sign.** A refused account build
+  (2005) aborts connection; rule or code refusal during the scoped call returns
+  `AgentCallFailed`. Neither escalates. Confirm the build is accepted and its
+  digest is configured. `AGENT_SMART_ACCOUNT` must be the exact "Contract
+  address" of the account you delegated on in step 2, and the agent's 64-hex
+  public key (from `AGENT_SECRET_SEED`) must be the key you pasted into
+  Delegate-to-agent. Re-derive it with `AGENT_PRINT_KEY=true` (step 1).
 - **No rejection — the call succeeds instead of escalating.** `AGENT_AMOUNT` is
   at or below the delegated cap, so the spending-limit policy permits it. Raise
   `AGENT_AMOUNT` above the cap, or lower the cap in a new delegation. Also

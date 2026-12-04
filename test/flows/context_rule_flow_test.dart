@@ -22,7 +22,7 @@ import 'package:smart_account_demo/flows/signer_info.dart' show SignerKind;
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
 import 'package:smart_account_demo/util/error_utils.dart'
-    show DemoError, DemoErrorCategory;
+    show ContextRuleSelectionException, DemoError, DemoErrorCategory;
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import 'context_rule_test_support.dart';
@@ -34,19 +34,13 @@ import 'context_rule_test_support.dart';
 // [ContextRuleFixtures.makeFlowWithDeps] requires).
 // ---------------------------------------------------------------------------
 
-ContextRuleFlow _makeFlowWithCustomManager(
-  ContextRuleFlowManagerType manager,
-) {
+ContextRuleFlow _makeFlowWithCustomManager(ContextRuleFlowManagerType manager) {
   final container = ProviderContainer();
   addTearDown(container.dispose);
 
   final demoState = container.read(demoStateProvider.notifier);
   final activityLog = container.read(activityLogProvider.notifier);
-  demoState.setConnected(
-    contractId: fixtureContractId,
-    credentialId: fixtureCredentialId,
-    isDeployed: true,
-  );
+  demoState.applyConnection(fixtureContractId, fixtureCredentialId);
 
   return ContextRuleFlow(
     demoState: demoState,
@@ -114,17 +108,17 @@ EditPolicyEntry _spendingPolicyEntry({
 }
 
 ContextRuleEditDiff _emptyDiff({int ruleId = 1}) => ContextRuleEditDiff(
-      ruleId: ruleId,
-      nameChanged: false,
-      newName: null,
-      newSigners: const <EditSignerEntry>[],
-      removedSigners: const <EditSignerEntry>[],
-      newPolicies: const <EditPolicyEntry>[],
-      removedPolicies: const <EditPolicyEntry>[],
-      modifiedPolicies: const <EditPolicyEntry>[],
-      expiryChanged: false,
-      newExpiry: null,
-    );
+  ruleId: ruleId,
+  nameChanged: false,
+  newName: null,
+  newSigners: const <EditSignerEntry>[],
+  removedSigners: const <EditSignerEntry>[],
+  newPolicies: const <EditPolicyEntry>[],
+  removedPolicies: const <EditPolicyEntry>[],
+  modifiedPolicies: const <EditPolicyEntry>[],
+  expiryChanged: false,
+  newExpiry: null,
+);
 
 ContextRuleFlow _makeFlowForCleanupTests() {
   final container = ProviderContainer();
@@ -132,11 +126,7 @@ ContextRuleFlow _makeFlowForCleanupTests() {
 
   final demoState = container.read(demoStateProvider.notifier);
   final activityLog = container.read(activityLogProvider.notifier);
-  demoState.setConnected(
-    contractId: fixtureContractId,
-    credentialId: fixtureCredentialId,
-    isDeployed: true,
-  );
+  demoState.applyConnection(fixtureContractId, fixtureCredentialId);
   // No kit is wired in unit-test mode — externalSigners returns null and
   // all registration/cleanup methods no-op. These tests verify body execution
   // and exception propagation, which are independent of the manager.
@@ -207,13 +197,8 @@ void main() {
     test('extracts delegated signers from rules', () async {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
       deps.manager.rules = [
-        makeRule(
-          signers: [OZDelegatedSigner(fixtureDelegatedAddress1)],
-        ),
-        makeRule(
-          id: 2,
-          signers: [OZDelegatedSigner(fixtureDelegatedAddress2)],
-        ),
+        makeRule(signers: [OZDelegatedSigner(fixtureDelegatedAddress1)]),
+        makeRule(id: 2, signers: [OZDelegatedSigner(fixtureDelegatedAddress2)]),
       ];
 
       final result = await deps.flow.loadAvailableSigners();
@@ -229,13 +214,8 @@ void main() {
     test('deduplicates signers appearing in multiple rules', () async {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
       deps.manager.rules = [
-        makeRule(
-          signers: [OZDelegatedSigner(fixtureDelegatedAddress1)],
-        ),
-        makeRule(
-          id: 2,
-          signers: [OZDelegatedSigner(fixtureDelegatedAddress1)],
-        ),
+        makeRule(signers: [OZDelegatedSigner(fixtureDelegatedAddress1)]),
+        makeRule(id: 2, signers: [OZDelegatedSigner(fixtureDelegatedAddress1)]),
       ];
 
       final result = await deps.flow.loadAvailableSigners();
@@ -309,10 +289,7 @@ void main() {
         selectedSigners: selectedSigners,
       );
 
-      expect(
-        deps.manager.lastSelectedSigners,
-        equals(selectedSigners),
-      );
+      expect(deps.manager.lastSelectedSigners, equals(selectedSigners));
     });
 
     test('throws DemoError when result.success is false', () async {
@@ -325,8 +302,7 @@ void main() {
       );
     });
 
-    test(
-        'surfaces raw SDK error verbatim: DemoError.message preserves '
+    test('surfaces raw SDK error verbatim: DemoError.message preserves '
         'the simulation re-error and event log detail', () async {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
       const rawError =
@@ -344,6 +320,37 @@ void main() {
       expect(caught!.message, rawError);
       expect(caught.category, DemoErrorCategory.onChain);
       expect(caught.cause, rawError);
+    });
+
+    test('wraps contextRuleIds selection failure with readable message and '
+        'skips success log', () async {
+      final deps = ContextRuleFixtures.makeFlowWithDeps();
+      final sdkError = SmartAccountValidationException.invalidInput(
+        'contextRuleIds',
+        'multiple context rules match signers [1, 2]',
+      );
+      deps.manager.removeError = sdkError;
+
+      ContextRuleSelectionException? caught;
+      try {
+        await deps.flow.removeContextRule(ruleId: 2);
+      } on ContextRuleSelectionException catch (e) {
+        caught = e;
+      }
+
+      const expectedReadable =
+          'The SDK could not select one context rule for this operation. '
+          'This transaction was not submitted. '
+          'Invalid input for contextRuleIds: '
+          'multiple context rules match signers [1, 2]';
+      expect(caught, isNotNull);
+      expect(caught!.cause, same(sdkError));
+      expect(caught.message, equals(expectedReadable));
+      expect(deps.logEntries.any((e) => e.level == LogLevel.success), isFalse);
+      expect(
+        deps.flow.classifyRemovalError(caught),
+        equals('Removal failed: $expectedReadable'),
+      );
     });
   });
 
@@ -371,7 +378,9 @@ void main() {
 
     test('isSinglePasskeyRemoval returns false for wallet signer', () {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
-      final walletOnly = [const OZSelectedSignerWallet(fixtureDelegatedAddress1)];
+      final walletOnly = [
+        const OZSelectedSignerWallet(fixtureDelegatedAddress1),
+      ];
 
       expect(deps.flow.isSinglePasskeyRemoval(walletOnly), isFalse);
     });
@@ -382,14 +391,19 @@ void main() {
 
       await expectLater(
         deps.flow.removeContextRule(ruleId: 1, currentRuleCount: 1),
-        throwsA(isA<DemoError>().having(
-          (e) => e.category,
-          'category',
-          DemoErrorCategory.validation,
-        )),
+        throwsA(
+          isA<DemoError>().having(
+            (e) => e.category,
+            'category',
+            DemoErrorCategory.validation,
+          ),
+        ),
       );
-      expect(deps.manager.removeCallCount, 0,
-          reason: 'flow must not call manager when guard trips');
+      expect(
+        deps.manager.removeCallCount,
+        0,
+        reason: 'flow must not call manager when guard trips',
+      );
     });
 
     test('removeContextRule rejects when currentRuleCount is 0', () async {
@@ -403,8 +417,7 @@ void main() {
       expect(deps.manager.removeCallCount, 0);
     });
 
-    test('removeContextRule proceeds when currentRuleCount is null',
-        () async {
+    test('removeContextRule proceeds when currentRuleCount is null', () async {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
       deps.manager.removeResult = successResult();
 
@@ -430,9 +443,9 @@ void main() {
   group('ContextRuleFlow — multi-signer removal', () {
     test('buildSelectedSigners maps passkey signer correctly', () async {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
-      final selected = await deps.flow.buildSelectedSigners(
-        [ContextRuleFixtures.connectedPasskeySigner()],
-      );
+      final selected = await deps.flow.buildSelectedSigners([
+        ContextRuleFixtures.connectedPasskeySigner(),
+      ]);
 
       expect(selected.length, 1);
       expect(selected.first, isA<OZSelectedSignerPasskey>());
@@ -440,14 +453,16 @@ void main() {
 
     test('buildSelectedSigners maps delegated signer correctly', () async {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
-      final selected = await deps.flow.buildSelectedSigners(
-        [ContextRuleFixtures.delegatedSigner()],
-      );
+      final selected = await deps.flow.buildSelectedSigners([
+        ContextRuleFixtures.delegatedSigner(),
+      ]);
 
       expect(selected.length, 1);
       expect(selected.first, isA<OZSelectedSignerWallet>());
-      expect((selected.first as OZSelectedSignerWallet).address,
-          fixtureDelegatedAddress1);
+      expect(
+        (selected.first as OZSelectedSignerWallet).address,
+        fixtureDelegatedAddress1,
+      );
     });
 
     test('buildSelectedSigners handles mixed signers', () async {
@@ -472,24 +487,22 @@ void main() {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
       deps.manager.listError = MockNetworkError();
 
-      expect(
-        deps.flow.listContextRules,
-        throwsA(isA<MockNetworkError>()),
-      );
+      expect(deps.flow.listContextRules, throwsA(isA<MockNetworkError>()));
     });
 
     test(
-        'loadAvailableSigners surfaces failure result on manager error',
-        () async {
-      final deps = ContextRuleFixtures.makeFlowWithDeps();
-      deps.manager.listError = MockNetworkError();
+      'loadAvailableSigners surfaces failure result on manager error',
+      () async {
+        final deps = ContextRuleFixtures.makeFlowWithDeps();
+        deps.manager.listError = MockNetworkError();
 
-      final result = await deps.flow.loadAvailableSigners();
+        final result = await deps.flow.loadAvailableSigners();
 
-      expect(result.isSuccess, isFalse);
-      expect(result.signers, isEmpty);
-      expect(result.error, isNotNull);
-    });
+        expect(result.isSuccess, isFalse);
+        expect(result.signers, isEmpty);
+        expect(result.error, isNotNull);
+      },
+    );
   });
 
   // ---------------------------------------------------------------------------
@@ -510,9 +523,7 @@ void main() {
 
       expect(
         deps.logEntries.any(
-          (e) =>
-              e.level == LogLevel.info &&
-              e.message.contains('cancelled'),
+          (e) => e.level == LogLevel.info && e.message.contains('cancelled'),
         ),
         isTrue,
       );
@@ -536,16 +547,14 @@ void main() {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
       deps.flow.classifyRemovalError(MockRuleRemovalError());
 
-      expect(
-        deps.logEntries.any((e) => e.level == LogLevel.error),
-        isTrue,
-      );
+      expect(deps.logEntries.any((e) => e.level == LogLevel.error), isTrue);
     });
 
     test('StateError from re-entrancy guard returns in-progress message', () {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
-      final msg =
-          deps.flow.classifyRemovalError(StateError('removal in progress'));
+      final msg = deps.flow.classifyRemovalError(
+        StateError('removal in progress'),
+      );
 
       expect(msg, contains('already in progress'));
     });
@@ -572,15 +581,17 @@ void main() {
       expect(deps.manager.listCallCount, 0);
     });
 
-    test('loadAvailableSigners returns empty success when not connected',
-        () async {
-      final deps = ContextRuleFixtures.makeFlowWithDeps(isConnected: false);
+    test(
+      'loadAvailableSigners returns empty success when not connected',
+      () async {
+        final deps = ContextRuleFixtures.makeFlowWithDeps(isConnected: false);
 
-      final result = await deps.flow.loadAvailableSigners();
+        final result = await deps.flow.loadAvailableSigners();
 
-      expect(result.isSuccess, isTrue);
-      expect(result.signers, isEmpty);
-    });
+        expect(result.isSuccess, isTrue);
+        expect(result.signers, isEmpty);
+      },
+    );
   });
 
   // ---------------------------------------------------------------------------
@@ -643,10 +654,12 @@ void main() {
       final flow = _makeFlowForCleanupTests();
 
       var bodyCalls = 0;
-      final result = await flow.withCleanupOfDelegatedKeypairs<String>(() async {
-        bodyCalls++;
-        return 'ok';
-      });
+      final result = await flow.withCleanupOfDelegatedKeypairs<String>(
+        () async {
+          bodyCalls++;
+          return 'ok';
+        },
+      );
 
       expect(result, equals('ok'));
       expect(bodyCalls, equals(1));
@@ -669,13 +682,16 @@ void main() {
       expect(bodyCalls, equals(1));
     });
 
-    test('wrapper never invokes registration (no key material added)', () async {
-      final flow = _makeFlowForCleanupTests();
-      // withCleanupOfDelegatedKeypairs must not register any signers —
-      // registration is the caller's responsibility.
-      await flow.withCleanupOfDelegatedKeypairs<void>(() async {});
-      // No assertion needed beyond not throwing; no signers were registered.
-    });
+    test(
+      'wrapper never invokes registration (no key material added)',
+      () async {
+        final flow = _makeFlowForCleanupTests();
+        // withCleanupOfDelegatedKeypairs must not register any signers:
+        // registration is the caller's responsibility.
+        await flow.withCleanupOfDelegatedKeypairs<void>(() async {});
+        // No assertion needed beyond not throwing; no signers were registered.
+      },
+    );
 
     test('exactly one body call on success path', () async {
       final flow = _makeFlowForCleanupTests();
@@ -711,20 +727,75 @@ void main() {
     // Generic step behaviour
     // -----------------------------------------------------------------------
 
-    test('step succeeds then next step runs; completed and hashes advance',
-        () async {
+    test(
+      'step succeeds then next step runs; completed and hashes advance',
+      () async {
+        final mgr = MockContextRuleFlowManager()
+          ..editResults['updateName'] = const OZTransactionResult(
+            success: true,
+            hash: 'h-name',
+          )
+          ..editResults['updateValidUntil'] = const OZTransactionResult(
+            success: true,
+            hash: 'h-exp',
+          );
+        final deps = ContextRuleFixtures.makeFlowWithDeps(manager: mgr);
+
+        final diff = _emptyDiff(ruleId: 9).copyWith(
+          nameChanged: true,
+          newName: 'Renamed',
+          expiryChanged: true,
+          newExpiry: 12345,
+        );
+
+        final result = await deps.flow.submitContextRuleEdits(
+          diff: diff,
+          selectedSigners: const <OZSelectedSigner>[],
+          onProgress: (_) {},
+        );
+
+        expect(result.success, isTrue);
+        expect(result.partialDueToAuthGuard, isFalse);
+        expect(result.failedStep, isNull);
+        expect(result.completedOperations, 2);
+        expect(result.totalOperations, 2);
+        expect(result.transactionHashes, <String>['h-name', 'h-exp']);
+        expect(mgr.editCalls.map((c) => c.op).toList(), <String>[
+          'updateName',
+          'updateValidUntil',
+        ]);
+      },
+    );
+
+    test('step returns !success with error: failedStep is set, downstream '
+        'steps are skipped, partialDueToAuthGuard is false', () async {
       final mgr = MockContextRuleFlowManager()
-        ..editResults['updateName'] =
-            const OZTransactionResult(success: true, hash: 'h-name')
-        ..editResults['updateValidUntil'] =
-            const OZTransactionResult(success: true, hash: 'h-exp');
+        ..editResults['updateName'] = const OZTransactionResult(
+          success: true,
+          hash: 'h-name',
+        )
+        ..editResults['removeSigner'] = const OZTransactionResult(
+          success: false,
+          error: 'rejected on chain',
+        )
+        ..editResults['updateValidUntil'] = const OZTransactionResult(
+          success: true,
+          hash: 'h-exp-never',
+        );
       final deps = ContextRuleFixtures.makeFlowWithDeps(manager: mgr);
 
-      final diff = _emptyDiff(ruleId: 9).copyWith(
+      final removed = EditSignerEntry(
+        signer: OZDelegatedSigner(fixtureDelegatedAddress1),
+        onChainId: 7,
+        isOriginal: true,
+      );
+
+      final diff = _emptyDiff(ruleId: 11).copyWith(
         nameChanged: true,
-        newName: 'Renamed',
+        newName: 'X',
+        removedSigners: [removed],
         expiryChanged: true,
-        newExpiry: 12345,
+        newExpiry: 999,
       );
 
       final result = await deps.flow.submitContextRuleEdits(
@@ -733,186 +804,138 @@ void main() {
         onProgress: (_) {},
       );
 
-      expect(result.success, isTrue);
+      expect(result.success, isFalse);
       expect(result.partialDueToAuthGuard, isFalse);
-      expect(result.failedStep, isNull);
-      expect(result.completedOperations, 2);
-      expect(result.totalOperations, 2);
-      expect(result.transactionHashes, <String>['h-name', 'h-exp']);
-      expect(mgr.editCalls.map((c) => c.op).toList(),
-          <String>['updateName', 'updateValidUntil']);
+      expect(result.failedStep, 'Removing signer 1 of 1');
+      expect(result.error, 'rejected on chain');
+      // Only the first step (name) succeeded before the signer removal
+      // failed; expiry was never attempted.
+      expect(result.completedOperations, 1);
+      expect(result.totalOperations, 3);
+      expect(result.transactionHashes, <String>['h-name']);
+      expect(mgr.editCallCounts['updateName'], 1);
+      expect(mgr.editCallCounts['removeSigner'], 1);
+      expect(
+        mgr.editCallCounts['updateValidUntil'],
+        isNull,
+        reason: 'downstream step must be skipped after a step failure',
+      );
     });
 
-    test(
-      'step returns !success with error: failedStep is set, downstream '
-      'steps are skipped, partialDueToAuthGuard is false',
-      () async {
-        final mgr = MockContextRuleFlowManager()
-          ..editResults['updateName'] = const OZTransactionResult(
-            success: true,
-            hash: 'h-name',
-          )
-          ..editResults['removeSigner'] = const OZTransactionResult(
-            success: false,
-            error: 'rejected on chain',
-          )
-          ..editResults['updateValidUntil'] = const OZTransactionResult(
-            success: true,
-            hash: 'h-exp-never',
-          );
-        final deps = ContextRuleFixtures.makeFlowWithDeps(manager: mgr);
-
-        final removed = EditSignerEntry(
-          signer: OZDelegatedSigner(fixtureDelegatedAddress1),
-          onChainId: 7,
-          isOriginal: true,
+    test('step throws: failure is wrapped with the right failedStep and '
+        'downstream steps are skipped', () async {
+      final thrown = Exception('boom from manager');
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['updateName'] = const OZTransactionResult(
+          success: true,
+          hash: 'h-name',
+        )
+        ..editErrors['removeSigner'] = thrown
+        ..editResults['updateValidUntil'] = const OZTransactionResult(
+          success: true,
+          hash: 'h-exp-never',
         );
+      final deps = ContextRuleFixtures.makeFlowWithDeps(manager: mgr);
 
-        final diff = _emptyDiff(ruleId: 11).copyWith(
-          nameChanged: true,
-          newName: 'X',
-          removedSigners: [removed],
-          expiryChanged: true,
-          newExpiry: 999,
-        );
+      final removed = EditSignerEntry(
+        signer: OZDelegatedSigner(fixtureDelegatedAddress1),
+        onChainId: 12,
+        isOriginal: true,
+      );
 
-        final result = await deps.flow.submitContextRuleEdits(
-          diff: diff,
-          selectedSigners: const <OZSelectedSigner>[],
-          onProgress: (_) {},
-        );
+      final diff = _emptyDiff(ruleId: 14).copyWith(
+        nameChanged: true,
+        newName: 'X',
+        removedSigners: [removed],
+        expiryChanged: true,
+        newExpiry: 88888,
+      );
 
-        expect(result.success, isFalse);
-        expect(result.partialDueToAuthGuard, isFalse);
-        expect(result.failedStep, 'Removing signer 1 of 1');
-        expect(result.error, 'rejected on chain');
-        // Only the first step (name) succeeded before the signer removal
-        // failed; expiry was never attempted.
-        expect(result.completedOperations, 1);
-        expect(result.totalOperations, 3);
-        expect(result.transactionHashes, <String>['h-name']);
-        expect(mgr.editCallCounts['updateName'], 1);
-        expect(mgr.editCallCounts['removeSigner'], 1);
-        expect(mgr.editCallCounts['updateValidUntil'], isNull,
-            reason: 'downstream step must be skipped after a step failure');
-      },
-    );
+      final result = await deps.flow.submitContextRuleEdits(
+        diff: diff,
+        selectedSigners: const <OZSelectedSigner>[],
+        onProgress: (_) {},
+      );
 
-    test(
-      'step throws: failure is wrapped with the right failedStep and '
-      'downstream steps are skipped',
-      () async {
-        final thrown = Exception('boom from manager');
-        final mgr = MockContextRuleFlowManager()
-          ..editResults['updateName'] = const OZTransactionResult(
-            success: true,
-            hash: 'h-name',
-          )
-          ..editErrors['removeSigner'] = thrown
-          ..editResults['updateValidUntil'] = const OZTransactionResult(
-            success: true,
-            hash: 'h-exp-never',
-          );
-        final deps = ContextRuleFixtures.makeFlowWithDeps(manager: mgr);
-
-        final removed = EditSignerEntry(
-          signer: OZDelegatedSigner(fixtureDelegatedAddress1),
-          onChainId: 12,
-          isOriginal: true,
-        );
-
-        final diff = _emptyDiff(ruleId: 14).copyWith(
-          nameChanged: true,
-          newName: 'X',
-          removedSigners: [removed],
-          expiryChanged: true,
-          newExpiry: 88888,
-        );
-
-        final result = await deps.flow.submitContextRuleEdits(
-          diff: diff,
-          selectedSigners: const <OZSelectedSigner>[],
-          onProgress: (_) {},
-        );
-
-        expect(result.success, isFalse);
-        expect(result.partialDueToAuthGuard, isFalse);
-        expect(result.failedStep, 'Removing signer 1 of 1');
-        expect(result.error, isNotNull);
-        expect(result.error, isNotEmpty);
-        expect(result.completedOperations, 1);
-        expect(result.totalOperations, 3);
-        expect(result.transactionHashes, <String>['h-name']);
-        expect(mgr.editCallCounts['updateValidUntil'], isNull,
-            reason: 'downstream step must be skipped after a thrown step');
-      },
-    );
+      expect(result.success, isFalse);
+      expect(result.partialDueToAuthGuard, isFalse);
+      expect(result.failedStep, 'Removing signer 1 of 1');
+      expect(result.error, isNotNull);
+      expect(result.error, isNotEmpty);
+      expect(result.completedOperations, 1);
+      expect(result.totalOperations, 3);
+      expect(result.transactionHashes, <String>['h-name']);
+      expect(
+        mgr.editCallCounts['updateValidUntil'],
+        isNull,
+        reason: 'downstream step must be skipped after a thrown step',
+      );
+    });
 
     // -----------------------------------------------------------------------
     // Loop iteration behaviour
     // -----------------------------------------------------------------------
 
-    test(
-      'loop step: item 1 succeeds and item 2 fails — completed and hashes '
-      'reflect partial progress; failedStep names item 2',
-      () async {
-        // Drive two modified non-threshold policies in sequence. The first
-        // iteration succeeds (remove + re-add). The second fails on its
-        // remove. Each iteration produces two on-chain ops, totalling four.
-        final mgr = _SequentialMockManager(
-          removePolicyResults: const <OZTransactionResult>[
-            OZTransactionResult(success: true, hash: 'h-rm-1'),
-            OZTransactionResult(success: false, error: 'second remove failed'),
-          ],
-          addPolicyResults: const <OZTransactionResult>[
-            OZTransactionResult(success: true, hash: 'h-add-1'),
-          ],
-        );
-        final flow = _makeFlowWithCustomManager(mgr);
+    test('loop step: item 1 succeeds and item 2 fails, completed and hashes '
+        'reflect partial progress; failedStep names item 2', () async {
+      // Drive two modified non-threshold policies in sequence. The first
+      // iteration succeeds (remove + re-add). The second fails on its
+      // remove. Each iteration produces two on-chain ops, totalling four.
+      final mgr = _SequentialMockManager(
+        removePolicyResults: const <OZTransactionResult>[
+          OZTransactionResult(success: true, hash: 'h-rm-1'),
+          OZTransactionResult(success: false, error: 'second remove failed'),
+        ],
+        addPolicyResults: const <OZTransactionResult>[
+          OZTransactionResult(success: true, hash: 'h-add-1'),
+        ],
+      );
+      final flow = _makeFlowWithCustomManager(mgr);
 
-        final policy1 = _spendingPolicyEntry(
-          onChainId: 100,
-          installSpec: const PolicyInstallSpecSpendingLimit(
-            amount: '10',
-            decimals: 7,
-            periodLedgers: 17280,
-          ),
-        );
-        final policy2 = _spendingPolicyEntry(
-          onChainId: 200,
-          installSpec: const PolicyInstallSpecSpendingLimit(
-            amount: '20',
-            decimals: 7,
-            periodLedgers: 17280,
-          ),
-        );
+      final policy1 = _spendingPolicyEntry(
+        onChainId: 100,
+        installSpec: const PolicyInstallSpecSpendingLimit(
+          amount: '10',
+          decimals: 7,
+          periodLedgers: 17280,
+        ),
+      );
+      final policy2 = _spendingPolicyEntry(
+        onChainId: 200,
+        installSpec: const PolicyInstallSpecSpendingLimit(
+          amount: '20',
+          decimals: 7,
+          periodLedgers: 17280,
+        ),
+      );
 
-        final diff = _emptyDiff(ruleId: 21).copyWith(
-          modifiedPolicies: [policy1, policy2],
-        );
+      final diff = _emptyDiff(
+        ruleId: 21,
+      ).copyWith(modifiedPolicies: [policy1, policy2]);
 
-        // sanity: each modified non-threshold policy is 2 ops, total 4.
-        expect(diff.totalOperations, 4);
+      // sanity: each modified non-threshold policy is 2 ops, total 4.
+      expect(diff.totalOperations, 4);
 
-        final result = await flow.submitContextRuleEdits(
-          diff: diff,
-          selectedSigners: const <OZSelectedSigner>[],
-          onProgress: (_) {},
-        );
+      final result = await flow.submitContextRuleEdits(
+        diff: diff,
+        selectedSigners: const <OZSelectedSigner>[],
+        onProgress: (_) {},
+      );
 
-        expect(result.success, isFalse);
-        expect(result.failedStep,
-            'Updating policy 2 of 2 (remove)');
-        expect(result.error, 'second remove failed');
-        // Item 1: remove + re-add = 2 ops. Item 2: zero completed.
-        expect(result.completedOperations, 2);
-        expect(result.totalOperations, 4);
-        expect(result.transactionHashes, <String>['h-rm-1', 'h-add-1']);
-        expect(mgr.removePolicyCalls, 2);
-        expect(mgr.addPolicyCalls, 1,
-            reason: 're-add must not run on the failed iteration');
-      },
-    );
+      expect(result.success, isFalse);
+      expect(result.failedStep, 'Updating policy 2 of 2 (remove)');
+      expect(result.error, 'second remove failed');
+      // Item 1: remove + re-add = 2 ops. Item 2: zero completed.
+      expect(result.completedOperations, 2);
+      expect(result.totalOperations, 4);
+      expect(result.transactionHashes, <String>['h-rm-1', 'h-add-1']);
+      expect(mgr.removePolicyCalls, 2);
+      expect(
+        mgr.addPolicyCalls,
+        1,
+        reason: 're-add must not run on the failed iteration',
+      );
+    });
 
     // -----------------------------------------------------------------------
     // Pre-flight null checks: one per distinct precondition site.
@@ -949,15 +972,27 @@ void main() {
         expect(result.success, isFalse);
         expect(result.failedStep, 'Removing signer 1 of 1');
         expect(result.error, contains('on-chain ID'));
-        expect(result.completedOperations, 0,
-            reason: 'precondition must not advance completed');
+        expect(
+          result.completedOperations,
+          0,
+          reason: 'precondition must not advance completed',
+        );
         expect(result.totalOperations, 2);
-        expect(result.transactionHashes, isEmpty,
-            reason: 'precondition must not append a hash');
-        expect(mgr.editCallCounts['removeSigner'], isNull,
-            reason: 'precondition must not call the manager');
-        expect(mgr.editCallCounts['updateValidUntil'], isNull,
-            reason: 'downstream step must be skipped');
+        expect(
+          result.transactionHashes,
+          isEmpty,
+          reason: 'precondition must not append a hash',
+        );
+        expect(
+          mgr.editCallCounts['removeSigner'],
+          isNull,
+          reason: 'precondition must not call the manager',
+        );
+        expect(
+          mgr.editCallCounts['updateValidUntil'],
+          isNull,
+          reason: 'downstream step must be skipped',
+        );
       },
     );
 
@@ -971,9 +1006,7 @@ void main() {
           );
         final deps = ContextRuleFixtures.makeFlowWithDeps(manager: mgr);
 
-        final orphanPolicy = _thresholdPolicyEntry(
-          onChainId: null,
-        );
+        final orphanPolicy = _thresholdPolicyEntry(onChainId: null);
 
         final diff = _emptyDiff(ruleId: 31).copyWith(
           removedPolicies: [orphanPolicy],
@@ -1080,36 +1113,147 @@ void main() {
       },
     );
 
+    test('modified non-threshold dual pre-flight: onChainId == null short-'
+        'circuits both remove and re-add for the iteration', () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['updateValidUntil'] = const OZTransactionResult(
+          success: true,
+          hash: 'h-exp-never',
+        );
+      final deps = ContextRuleFixtures.makeFlowWithDeps(manager: mgr);
+
+      // Spending-limit policy is non-threshold; null onChainId trips the
+      // first of the two pre-flight checks (the remove-step short-circuit).
+      final brokenPolicy = _spendingPolicyEntry(
+        onChainId: null,
+        installSpec: const PolicyInstallSpecSpendingLimit(
+          amount: '10',
+          decimals: 7,
+          periodLedgers: 17280,
+        ),
+      );
+
+      final diff = _emptyDiff(ruleId: 41).copyWith(
+        modifiedPolicies: [brokenPolicy],
+        expiryChanged: true,
+        newExpiry: 101,
+      );
+
+      // Non-threshold modified policy = 2 ops plus expiry 1 op = 3 total.
+      expect(diff.totalOperations, 3);
+
+      final result = await deps.flow.submitContextRuleEdits(
+        diff: diff,
+        selectedSigners: const <OZSelectedSigner>[],
+        onProgress: (_) {},
+      );
+
+      expect(result.success, isFalse);
+      // Current behaviour: the onChainId precondition trips and the failed
+      // step is the remove half ("(remove)"). Both the remove and the
+      // re-add must be skipped.
+      expect(result.failedStep, 'Updating policy 1 of 1 (remove)');
+      expect(result.error, contains('on-chain ID'));
+      expect(
+        result.completedOperations,
+        0,
+        reason: 'neither remove nor re-add may advance completed',
+      );
+      expect(result.totalOperations, 3);
+      expect(
+        result.transactionHashes,
+        isEmpty,
+        reason: 'no hash may be appended for either tx in the iteration',
+      );
+      expect(
+        mgr.editCallCounts['removePolicy'],
+        isNull,
+        reason: 'remove must not execute',
+      );
+      expect(
+        mgr.editCallCounts['addSpendingLimit'],
+        isNull,
+        reason: 're-add must be skipped when remove is skipped',
+      );
+      expect(
+        mgr.editCallCounts['updateValidUntil'],
+        isNull,
+        reason: 'downstream step must be skipped',
+      );
+
+      // And again with the other pre-flight: installSpec == null while
+      // onChainId is set. Current behaviour: the installSpec precondition
+      // trips and the failed step is the re-add half ("(re-add)"). Both txs
+      // are still skipped.
+      final mgr2 = MockContextRuleFlowManager()
+        ..editResults['updateValidUntil'] = const OZTransactionResult(
+          success: true,
+          hash: 'h-exp-never-2',
+        );
+      final deps2 = ContextRuleFixtures.makeFlowWithDeps(manager: mgr2);
+
+      final brokenPolicy2 = _spendingPolicyEntry(onChainId: 700);
+
+      final diff2 = _emptyDiff(ruleId: 42).copyWith(
+        modifiedPolicies: [brokenPolicy2],
+        expiryChanged: true,
+        newExpiry: 102,
+      );
+
+      final result2 = await deps2.flow.submitContextRuleEdits(
+        diff: diff2,
+        selectedSigners: const <OZSelectedSigner>[],
+        onProgress: (_) {},
+      );
+
+      expect(result2.success, isFalse);
+      expect(result2.failedStep, 'Updating policy 1 of 1 (re-add)');
+      expect(result2.error, contains('install parameters'));
+      expect(result2.completedOperations, 0);
+      expect(result2.totalOperations, 3);
+      expect(result2.transactionHashes, isEmpty);
+      expect(
+        mgr2.editCallCounts['removePolicy'],
+        isNull,
+        reason: 'installSpec precondition must short-circuit remove too',
+      );
+      expect(mgr2.editCallCounts['addSpendingLimit'], isNull);
+      expect(mgr2.editCallCounts['updateValidUntil'], isNull);
+    });
+
     test(
-      'modified non-threshold dual pre-flight: onChainId == null short-'
-      'circuits both remove and re-add for the iteration',
+      'contextRuleIds failure in an edit step surfaces readable error, '
+      'retains earlier completed hashes, and skips downstream steps',
       () async {
+        final sdkError = SmartAccountValidationException.invalidInput(
+          'contextRuleIds',
+          'multiple context rules match; choose one',
+        );
         final mgr = MockContextRuleFlowManager()
+          ..editResults['updateName'] = const OZTransactionResult(
+            success: true,
+            hash: 'h-name-kept',
+          )
+          ..editErrors['removeSigner'] = sdkError
           ..editResults['updateValidUntil'] = const OZTransactionResult(
             success: true,
             hash: 'h-exp-never',
           );
         final deps = ContextRuleFixtures.makeFlowWithDeps(manager: mgr);
 
-        // Spending-limit policy is non-threshold; null onChainId trips the
-        // first of the two pre-flight checks (the remove-step short-circuit).
-        final brokenPolicy = _spendingPolicyEntry(
-          onChainId: null,
-          installSpec: const PolicyInstallSpecSpendingLimit(
-            amount: '10',
-            decimals: 7,
-            periodLedgers: 17280,
-          ),
+        final removed = EditSignerEntry(
+          signer: OZDelegatedSigner(fixtureDelegatedAddress1),
+          onChainId: 12,
+          isOriginal: true,
         );
 
-        final diff = _emptyDiff(ruleId: 41).copyWith(
-          modifiedPolicies: [brokenPolicy],
+        final diff = _emptyDiff(ruleId: 15).copyWith(
+          nameChanged: true,
+          newName: 'Renamed',
+          removedSigners: [removed],
           expiryChanged: true,
-          newExpiry: 101,
+          newExpiry: 99999,
         );
-
-        // Non-threshold modified policy = 2 ops plus expiry 1 op = 3 total.
-        expect(diff.totalOperations, 3);
 
         final result = await deps.flow.submitContextRuleEdits(
           diff: diff,
@@ -1117,63 +1261,84 @@ void main() {
           onProgress: (_) {},
         );
 
+        const expectedReadable =
+            'The SDK could not select one context rule for this operation. '
+            'This transaction was not submitted. '
+            'Invalid input for contextRuleIds: '
+            'multiple context rules match; choose one';
         expect(result.success, isFalse);
-        // Current behaviour: the onChainId precondition trips and the failed
-        // step is the remove half ("(remove)"). Both the remove and the
-        // re-add must be skipped.
-        expect(result.failedStep, 'Updating policy 1 of 1 (remove)');
-        expect(result.error, contains('on-chain ID'));
-        expect(result.completedOperations, 0,
-            reason: 'neither remove nor re-add may advance completed');
+        expect(result.partialDueToAuthGuard, isFalse);
+        expect(result.failedStep, 'Removing signer 1 of 1');
+        expect(result.error, equals(expectedReadable));
+        expect(result.completedOperations, 1);
         expect(result.totalOperations, 3);
-        expect(result.transactionHashes, isEmpty,
-            reason: 'no hash may be appended for either tx in the iteration');
-        expect(mgr.editCallCounts['removePolicy'], isNull,
-            reason: 'remove must not execute');
-        expect(mgr.editCallCounts['addSpendingLimit'], isNull,
-            reason: 're-add must be skipped when remove is skipped');
-        expect(mgr.editCallCounts['updateValidUntil'], isNull,
-            reason: 'downstream step must be skipped');
-
-        // And again with the other pre-flight: installSpec == null while
-        // onChainId is set. Current behaviour: the installSpec precondition
-        // trips and the failed step is the re-add half ("(re-add)"). Both txs
-        // are still skipped.
-        final mgr2 = MockContextRuleFlowManager()
-          ..editResults['updateValidUntil'] = const OZTransactionResult(
-            success: true,
-            hash: 'h-exp-never-2',
-          );
-        final deps2 = ContextRuleFixtures.makeFlowWithDeps(manager: mgr2);
-
-        final brokenPolicy2 = _spendingPolicyEntry(
-          onChainId: 700,
+        expect(result.transactionHashes, equals(<String>['h-name-kept']));
+        expect(mgr.editCallCounts['updateName'], 1);
+        expect(mgr.editCallCounts['removeSigner'], 1);
+        expect(mgr.editCallCounts['updateValidUntil'], isNull);
+        final errorLogs = deps.logEntries
+            .where((e) => e.level == LogLevel.error)
+            .toList();
+        expect(errorLogs, hasLength(1));
+        expect(
+          errorLogs.single.message,
+          equals('Edit failed at Removing signer 1 of 1: $expectedReadable'),
         );
-
-        final diff2 = _emptyDiff(ruleId: 42).copyWith(
-          modifiedPolicies: [brokenPolicy2],
-          expiryChanged: true,
-          newExpiry: 102,
-        );
-
-        final result2 = await deps2.flow.submitContextRuleEdits(
-          diff: diff2,
-          selectedSigners: const <OZSelectedSigner>[],
-          onProgress: (_) {},
-        );
-
-        expect(result2.success, isFalse);
-        expect(result2.failedStep, 'Updating policy 1 of 1 (re-add)');
-        expect(result2.error, contains('install parameters'));
-        expect(result2.completedOperations, 0);
-        expect(result2.totalOperations, 3);
-        expect(result2.transactionHashes, isEmpty);
-        expect(mgr2.editCallCounts['removePolicy'], isNull,
-            reason: 'installSpec precondition must short-circuit remove too');
-        expect(mgr2.editCallCounts['addSpendingLimit'], isNull);
-        expect(mgr2.editCallCounts['updateValidUntil'], isNull);
       },
     );
+
+    test('contextRuleIds failure during threshold update surfaces readable '
+        'error, retains earlier completed hash, and skips expiry', () async {
+      final sdkError = SmartAccountValidationException.invalidInput(
+        'contextRuleIds',
+        'no matching context rule found',
+      );
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['updateName'] = const OZTransactionResult(
+          success: true,
+          hash: 'h-name-before-threshold',
+        )
+        ..editErrors['setPolicyThreshold'] = sdkError
+        ..editResults['updateValidUntil'] = const OZTransactionResult(
+          success: true,
+          hash: 'h-exp-never',
+        );
+      final deps = ContextRuleFixtures.makeFlowWithDeps(manager: mgr);
+
+      final thresholdPolicy = _thresholdPolicyEntry(
+        onChainId: 5,
+        modified: true,
+        installSpec: const PolicyInstallSpecSimpleThreshold(threshold: 2),
+      );
+      final diff = _emptyDiff(ruleId: 16).copyWith(
+        nameChanged: true,
+        newName: 'ThresholdRenamed',
+        modifiedPolicies: [thresholdPolicy],
+        expiryChanged: true,
+        newExpiry: 88888,
+      );
+
+      final result = await deps.flow.submitContextRuleEdits(
+        diff: diff,
+        selectedSigners: const <OZSelectedSigner>[],
+        onProgress: (_) {},
+      );
+
+      const expectedReadable =
+          'The SDK could not select one context rule for this operation. '
+          'This transaction was not submitted. '
+          'Invalid input for contextRuleIds: no matching context rule found';
+      expect(result.success, isFalse);
+      expect(result.failedStep, 'Updating policy 1 of 1');
+      expect(result.error, equals(expectedReadable));
+      expect(result.completedOperations, 1);
+      expect(result.totalOperations, 3);
+      expect(
+        result.transactionHashes,
+        equals(<String>['h-name-before-threshold']),
+      );
+      expect(mgr.editCallCounts['updateValidUntil'], isNull);
+    });
   });
 }
 
@@ -1200,19 +1365,19 @@ final class _SequentialMockManager implements ContextRuleFlowManagerType {
   int addPolicyCalls = 0;
 
   Never _notUsed(String name) => throw UnimplementedError(
-        '_SequentialMockManager.$name is not used in the loop-iteration '
-        'baseline test.',
-      );
+    '_SequentialMockManager.$name is not used in the loop-iteration '
+    'baseline test.',
+  );
 
   @override
-  Future<List<OZParsedContextRule>> listContextRules() => _notUsed('listContextRules');
+  Future<List<OZParsedContextRule>> listContextRules() =>
+      _notUsed('listContextRules');
 
   @override
   Future<OZTransactionResult> removeContextRule({
     required int id,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _notUsed('removeContextRule');
+  }) => _notUsed('removeContextRule');
 
   @override
   Future<OZTransactionResult> addContextRule({
@@ -1223,40 +1388,35 @@ final class _SequentialMockManager implements ContextRuleFlowManagerType {
     Map<String, OZPolicyInstallParams> policies =
         const <String, OZPolicyInstallParams>{},
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _notUsed('addContextRule');
+  }) => _notUsed('addContextRule');
 
   @override
   Future<OZTransactionResult> updateContextRuleName({
     required int ruleId,
     required String name,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _notUsed('updateContextRuleName');
+  }) => _notUsed('updateContextRuleName');
 
   @override
   Future<OZTransactionResult> removeSignerFromRule({
     required int ruleId,
     required int signerId,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _notUsed('removeSignerFromRule');
+  }) => _notUsed('removeSignerFromRule');
 
   @override
   Future<OZTransactionResult> addDelegatedSignerToRule({
     required int ruleId,
     required String address,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _notUsed('addDelegatedSignerToRule');
+  }) => _notUsed('addDelegatedSignerToRule');
 
   @override
   Future<OZTransactionResult> addEd25519SignerToRule({
     required int ruleId,
     required Uint8List publicKey,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _notUsed('addEd25519SignerToRule');
+  }) => _notUsed('addEd25519SignerToRule');
 
   @override
   Future<OZTransactionResult> addPasskeySignerToRule({
@@ -1264,16 +1424,14 @@ final class _SequentialMockManager implements ContextRuleFlowManagerType {
     required Uint8List publicKey,
     required Uint8List credentialId,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _notUsed('addPasskeySignerToRule');
+  }) => _notUsed('addPasskeySignerToRule');
 
   @override
   Future<OZTransactionResult> updateContextRuleValidUntil({
     required int ruleId,
     int? validUntil,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _notUsed('updateContextRuleValidUntil');
+  }) => _notUsed('updateContextRuleValidUntil');
 
   @override
   Future<OZTransactionResult> setPolicyThreshold({
@@ -1281,8 +1439,7 @@ final class _SequentialMockManager implements ContextRuleFlowManagerType {
     required String policyAddress,
     required int newThreshold,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _notUsed('setPolicyThreshold');
+  }) => _notUsed('setPolicyThreshold');
 
   @override
   Future<OZTransactionResult> removePolicyFromRule({
@@ -1307,8 +1464,7 @@ final class _SequentialMockManager implements ContextRuleFlowManagerType {
     required String policyAddress,
     required int threshold,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _notUsed('addSimpleThresholdToRule');
+  }) => _notUsed('addSimpleThresholdToRule');
 
   @override
   Future<OZTransactionResult> addWeightedThresholdToRule({
@@ -1317,8 +1473,7 @@ final class _SequentialMockManager implements ContextRuleFlowManagerType {
     required List<PolicyWeightedEntry> entries,
     required int threshold,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _notUsed('addWeightedThresholdToRule');
+  }) => _notUsed('addWeightedThresholdToRule');
 
   @override
   Future<OZTransactionResult> addSpendingLimitToRule({

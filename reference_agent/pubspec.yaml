@@ -29,3 +29,9 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+
+dependency_overrides:
+  stellar_flutter_sdk:
+    git:
+      url: https://github.com/Soneso/stellar_flutter_sdk.git
+      ref: oz-hardening

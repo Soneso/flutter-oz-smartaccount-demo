@@ -8,7 +8,12 @@ Given an existing smart account and its own delegated Ed25519 key, the agent:
 
 1. Connects to the smart account headlessly (in-memory storage, no WebAuthn
    provider) using only the smart-account contract ID, via the SDK's
-   `connectToContract` method — no passkey credential required.
+   `connectToContract` method (no passkey credential required). Connection
+   verifies deployment and accepted code (`AgentDefaults.acceptedWasmHashes`,
+   plus a custom configured `accountWasmHash` when absent; a custom build
+   outside the SDK built-in table needs an entry in
+   `AgentDefaults.authDigestSchemes`). A refused build fails connection with
+   `SmartAccountWalletCodeNotAccepted` (2005) and aborts without escalation.
 2. Registers its Ed25519 keypair as an external signer through the
    verifier-contract path, via the same adapter callback the demo app uses.
 3. Attempts a scoped contract call (token `transfer`) through the multi-signer
@@ -16,11 +21,12 @@ Given an existing smart account and its own delegated Ed25519 key, the agent:
    (gasless).
 4. Classifies the outcome. On success it logs the transaction hash. On a policy
    rejection it parses the on-chain contract error code and matches it against
-   `OZContractErrorCodes`.
+   `OZContractErrorCodes`. Rule-selection (7003) or accepted-code (2005)
+   refusals return `AgentCallFailed` without escalating.
 5. Escalates a rejection to the coordination server, then polls until the user
-   resolves it. The agent does **not** re-submit on approval — the mobile app
-   re-submits the call under the Default rule; the agent only learns the
-   outcome by polling.
+   resolves it. The agent does **not** re-submit on approval: the demo app
+   signs the call with the owner's passkey while the SDK selects the
+   authorizing context rule; the agent only learns the outcome by polling.
 
 ## Run mechanism
 
@@ -154,7 +160,8 @@ The run returns a terminal `AgentResult`:
 - `AgentCallSucceeded(hash)` — confirmed on-chain; no escalation.
 - `AgentCallFailed(message)` — non-policy failure (e.g. network); not escalated.
 - `AgentEscalationApproved(requestId, resultHash, errorCode)` — user approved;
-  the mobile app re-submitted under the Default rule.
+  the demo app signed with the owner's passkey and the SDK selected the
+  authorizing context rule.
 - `AgentEscalationRejected(requestId, note, errorCode)` — user declined.
 - `AgentEscalationPending(requestId, errorCode, attempts)` — no resolution
   within the poll budget.

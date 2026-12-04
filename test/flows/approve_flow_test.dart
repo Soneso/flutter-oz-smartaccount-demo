@@ -56,7 +56,10 @@ void main() {
         expirationLedgerOffset: 17280,
       );
 
-      expect(deps.contractCall.lastTarget, ApproveFixtures.defaultTokenContract);
+      expect(
+        deps.contractCall.lastTarget,
+        ApproveFixtures.defaultTokenContract,
+      );
       expect(deps.contractCall.lastTargetFn, 'approve');
       final args = deps.contractCall.lastTargetArgs!;
       expect(args.length, 4);
@@ -194,31 +197,33 @@ void main() {
   // -------------------------------------------------------------------------
 
   group('ApproveFlow — WebAuthn cancellation', () {
-    test('approveAllowance maps cancellation to verbatim error string',
-        () async {
-      final deps = ApproveFixtures.makeFlowWithDeps();
-      deps.contractCall.error = makeCancelledError();
+    test(
+      'approveAllowance maps cancellation to verbatim error string',
+      () async {
+        final deps = ApproveFixtures.makeFlowWithDeps();
+        deps.contractCall.error = makeCancelledError();
 
-      final result = await deps.flow.approveAllowance(
-        tokenContract: ApproveFixtures.defaultTokenContract,
-        spenderAddress: ApproveFixtures.defaultSpender,
-        amount: ApproveFixtures.defaultAmount,
-        expirationLedgerOffset: 17280,
-      );
+        final result = await deps.flow.approveAllowance(
+          tokenContract: ApproveFixtures.defaultTokenContract,
+          spenderAddress: ApproveFixtures.defaultSpender,
+          amount: ApproveFixtures.defaultAmount,
+          expirationLedgerOffset: 17280,
+        );
 
-      expect(result.success, isFalse);
-      expect(result.error, 'Passkey authentication cancelled');
+        expect(result.success, isFalse);
+        expect(result.error, 'Passkey authentication cancelled');
 
-      final log = deps.logEntries;
-      expect(
-        log.any(
-          (e) =>
-              e.level == LogLevel.info &&
-              e.message.contains('Passkey authentication cancelled'),
-        ),
-        isTrue,
-      );
-    });
+        final log = deps.logEntries;
+        expect(
+          log.any(
+            (e) =>
+                e.level == LogLevel.info &&
+                e.message.contains('Passkey authentication cancelled'),
+          ),
+          isTrue,
+        );
+      },
+    );
 
     test('multiSigner variant maps cancellation identically', () async {
       final deps = ApproveFixtures.makeFlowWithDeps();
@@ -432,10 +437,7 @@ void main() {
 
     test('accepts valid G-address', () {
       final deps = ApproveFixtures.makeFlowWithDeps();
-      expect(
-        deps.flow.validateSpender(ApproveFixtures.defaultSpender),
-        isNull,
-      );
+      expect(deps.flow.validateSpender(ApproveFixtures.defaultSpender), isNull);
     });
 
     test('accepts valid C-address', () {
@@ -479,24 +481,95 @@ void main() {
     });
 
     test('rejects non-numeric input', () {
-      expect(
-        ApproveFlow.validateAmount('abc'),
-        'Must be a valid number',
-      );
+      expect(ApproveFlow.validateAmount('abc'), 'Must be a valid number');
     });
 
     test('rejects zero', () {
+      expect(ApproveFlow.validateAmount('0'), 'Must be greater than zero');
+    });
+
+    test('rejects negative values via the regex (no leading sign allowed)', () {
+      expect(ApproveFlow.validateAmount('-1.0'), 'Must be a valid number');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Context-rule selection error wrapping
+  // -------------------------------------------------------------------------
+
+  group('ApproveFlow: context-rule selection errors', () {
+    test('approveAllowance wraps contextRuleIds failure with readable message '
+        'and returns no transaction hash', () async {
+      final deps = ApproveFixtures.makeFlowWithDeps();
+      deps.contractCall.error = SmartAccountValidationException.invalidInput(
+        'contextRuleIds',
+        'multiple context rules match signers [1, 2]',
+      );
+
+      final result = await deps.flow.approveAllowance(
+        tokenContract: ApproveFixtures.defaultTokenContract,
+        spenderAddress: ApproveFixtures.defaultSpender,
+        amount: ApproveFixtures.defaultAmount,
+        expirationLedgerOffset: 17280,
+      );
+
+      const expectedMessage =
+          'The SDK could not select one context rule for this operation. '
+          'This transaction was not submitted. '
+          'Invalid input for contextRuleIds: '
+          'multiple context rules match signers [1, 2]';
+      expect(result.success, isFalse);
+      expect(result.hash, isNull);
+      expect(result.error, equals(expectedMessage));
+      expect(deps.allowanceFetcher.callCount, equals(0));
+      expect(deps.logEntries.any((e) => e.level == LogLevel.success), isFalse);
+      final errorLogs = deps.logEntries
+          .where((e) => e.level == LogLevel.error)
+          .toList();
+      expect(errorLogs, hasLength(1));
       expect(
-        ApproveFlow.validateAmount('0'),
-        'Must be greater than zero',
+        errorLogs.single.message,
+        equals('Approve failed: $expectedMessage'),
       );
     });
 
-    test('rejects negative values via the regex (no leading sign allowed)',
-        () {
+    test('multiSignerApproveAllowance wraps contextRuleIds failure with '
+        'readable message and returns no transaction hash', () async {
+      final deps = ApproveFixtures.makeFlowWithDeps();
+      deps.multiSignerContractCall.error =
+          SmartAccountValidationException.invalidInput(
+            'contextRuleIds',
+            'no matching context rule found for signers',
+          );
+
+      final result = await deps.flow.multiSignerApproveAllowance(
+        tokenContract: ApproveFixtures.defaultTokenContract,
+        spenderAddress: ApproveFixtures.defaultSpender,
+        amount: ApproveFixtures.defaultAmount,
+        expirationLedgerOffset: 17280,
+        selectedSigners: const <OZSelectedSigner>[
+          OZSelectedSignerPasskey(),
+          OZSelectedSignerWallet(ApproveFixtures.defaultSpender),
+        ],
+      );
+
+      const expectedMessage =
+          'The SDK could not select one context rule for this operation. '
+          'This transaction was not submitted. '
+          'Invalid input for contextRuleIds: '
+          'no matching context rule found for signers';
+      expect(result.success, isFalse);
+      expect(result.hash, isNull);
+      expect(result.error, equals(expectedMessage));
+      expect(deps.allowanceFetcher.callCount, equals(0));
+      expect(deps.logEntries.any((e) => e.level == LogLevel.success), isFalse);
+      final errorLogs = deps.logEntries
+          .where((e) => e.level == LogLevel.error)
+          .toList();
+      expect(errorLogs, hasLength(1));
       expect(
-        ApproveFlow.validateAmount('-1.0'),
-        'Must be a valid number',
+        errorLogs.single.message,
+        equals('Multi-signer approve failed: $expectedMessage'),
       );
     });
   });

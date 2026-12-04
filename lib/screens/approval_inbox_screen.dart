@@ -6,9 +6,11 @@
 /// reason, and — as the authoritative consent data — the recipient and on-chain
 /// amount DECODED from the call arguments that actually execute (never the
 /// server-supplied display amount). Per-card Approve and Reject actions.
-/// Approving rebuilds the agent's exact call and re-submits it under the user's
-/// Default rule (single-signer passkey), then reports the resulting transaction
-/// hash back to the server.
+/// Approving rebuilds the agent's exact call and signs with the owner's passkey
+/// while the SDK selects the authorizing context rule, then reports the
+/// resulting transaction hash back to the server. If rule selection fails
+/// (error 7003), this transaction is not submitted and the request stays
+/// pending.
 ///
 /// Screens-never-call-SDK rule:
 /// This screen never references SDK kit classes or the HTTP client directly.
@@ -67,6 +69,11 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
   String? _loadError;
   List<CoordinationRequest> _pending = const <CoordinationRequest>[];
 
+  /// The [ConnectionScope] for which [_pending] was loaded. Carried through
+  /// list and removal updates so stale completions after an account switch or
+  /// disconnect (including A -> B -> A) are rejected.
+  ConnectionScope? _loadedScope;
+
   /// The in-flight action per request id, so the active card shows the spinner
   /// only on the button whose action is running (approve, reject, or report),
   /// not on every action button.
@@ -114,31 +121,50 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
   // -------------------------------------------------------------------------
 
   Future<void> _load() async {
+    final capturedScope = ref.read(demoStateProvider).connectionScope;
     setState(() {
       _isLoading = true;
       _loadError = null;
     });
     try {
       final flow = _resolveFlow();
-      final pending = await flow.loadPending();
+      final pending = await flow.loadPendingForAccount(
+        capturedScope.contractId,
+      );
       if (!mounted) return;
+      final currentScope = ref.read(demoStateProvider).connectionScope;
+      if (currentScope != capturedScope) {
+        // Account changed or disconnected while the load was in flight; discard
+        // the stale list and never tag it with the new scope.
+        setState(() {
+          _isLoading = false;
+        });
+        return;
+      }
       setState(() {
         _pending = pending;
+        _loadedScope = capturedScope;
         _isLoading = false;
         _loaded = true;
         // Restore the retry-report affordance for any request whose tx already
         // confirmed but whose report-back is still outstanding.
         _reportPending
           ..clear()
-          ..addAll(
-            pending.map((r) => r.id).where(flow.isAwaitingReport),
-          );
+          ..addAll(pending.map((r) => r.id).where(flow.isAwaitingReport));
       });
       // Keep the bell badge in sync with the account-scoped list we just
-      // loaded, without a second identical GET.
-      ref.read(pendingRequestCountProvider.notifier).set(_pending.length);
+      // loaded, without a second identical GET, scoped to the captured session.
+      ref
+          .read(pendingRequestCountProvider.notifier)
+          .set(_pending.length, scope: capturedScope);
     } catch (e) {
       if (!mounted) return;
+      if (ref.read(demoStateProvider).connectionScope != capturedScope) {
+        setState(() {
+          _isLoading = false;
+        });
+        return;
+      }
       setState(() {
         _loadError = _describeLoadError(e);
         _isLoading = false;
@@ -163,6 +189,8 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
       _showSnack('Another approval is in progress.');
       return;
     }
+    final actionScope =
+        _loadedScope ?? ref.read(demoStateProvider).connectionScope;
     setState(() {
       _actionInFlight = true;
       _busyAction[request.id] = _InboxAction.approve;
@@ -186,26 +214,25 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
     if (!mounted) return;
     if (result.success) {
       _recordApproved(request, result.hash ?? '');
-      _removeResolved(request.id);
+      _removeResolved(request.id, scope: actionScope);
       _showSnack('Approved. Transaction hash shown below.');
-      unawaited(SemanticsService.announce(
-        'Approval submitted',
-        Directionality.of(context),
-      ));
+      unawaited(
+        SemanticsService.announce(
+          'Approval submitted',
+          Directionality.of(context),
+        ),
+      );
     } else if (result.confirmedOnChain) {
-      // The transaction confirmed on-chain but reporting it back failed.
-      // Persist the outcome regardless of whether a hash is present: when a
-      // hash exists it stays copyable/linkable below instead of living only in
-      // the transient error snackbar; when it is empty the entry degrades to a
-      // plain notice with no copy/explorer affordance. A later successful
-      // retry-report replaces this entry (deduped by request id), so no
-      // duplicate appears.
       _recordApproved(request, result.hash ?? '');
-      // Switch this card to "Retry report" so the call is never re-submitted.
-      setState(() => _reportPending.add(request.id));
-      _showSnack(result.error ??
-          'Transaction confirmed on-chain, but reporting it back failed. '
-              'Retry the report.');
+      if (ref.read(demoStateProvider).connectionScope == actionScope &&
+          _loadedScope == actionScope) {
+        setState(() => _reportPending.add(request.id));
+      }
+      _showSnack(
+        result.error ??
+            'Transaction confirmed on-chain, but reporting it back failed. '
+                'Retry the report.',
+      );
     } else {
       _showSnack(result.error ?? 'Approval failed.');
     }
@@ -216,6 +243,8 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
       _showSnack('Another approval is in progress.');
       return;
     }
+    final actionScope =
+        _loadedScope ?? ref.read(demoStateProvider).connectionScope;
     setState(() {
       _actionInFlight = true;
       _busyAction[request.id] = _InboxAction.retryReport;
@@ -234,7 +263,7 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
     if (!mounted) return;
     if (result.success) {
       _recordApproved(request, result.hash ?? '');
-      _removeResolved(request.id);
+      _removeResolved(request.id, scope: actionScope);
       _showSnack('Reported. Transaction hash shown below.');
     } else {
       _showSnack(result.error ?? 'Reporting failed.');
@@ -246,6 +275,8 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
       _showSnack('Another approval is in progress.');
       return;
     }
+    final actionScope =
+        _loadedScope ?? ref.read(demoStateProvider).connectionScope;
     final note = await _promptRejectNote();
     // Null means the dialog was dismissed without confirming.
     if (note == null || !mounted) return;
@@ -267,7 +298,7 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
     }
     if (!mounted) return;
     if (result.success) {
-      _removeResolved(request.id);
+      _removeResolved(request.id, scope: actionScope);
       _showSnack('Rejected.');
     } else {
       _showSnack(result.error ?? 'Rejection failed.');
@@ -305,8 +336,9 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
         final amount = decoded.amount;
         final recipient = decoded.recipient;
         if (amount != null && recipient != null) {
-          final verb =
-              decoded.kind == DecodedCallKind.approve ? 'Approve' : 'Transfer';
+          final verb = decoded.kind == DecodedCallKind.approve
+              ? 'Approve'
+              : 'Transfer';
           return '$verb $amount to ${truncateAddress(recipient)}';
         }
         return request.targetFn;
@@ -316,13 +348,20 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
     }
   }
 
-  /// Removes a resolved request from the list and keeps the badge in sync.
-  void _removeResolved(String id) {
+  /// Removes a resolved request from the list and keeps the badge in sync,
+  /// ignoring stale resolutions after an account switch or disconnect.
+  void _removeResolved(String id, {required ConnectionScope scope}) {
+    final currentScope = ref.read(demoStateProvider).connectionScope;
+    if (currentScope != scope || _loadedScope != scope) {
+      return;
+    }
     setState(() {
       _pending = _pending.where((r) => r.id != id).toList(growable: false);
       _reportPending.remove(id);
     });
-    ref.read(pendingRequestCountProvider.notifier).set(_pending.length);
+    ref
+        .read(pendingRequestCountProvider.notifier)
+        .set(_pending.length, scope: scope);
   }
 
   /// Prompts for an optional rejection note. Returns the (possibly empty) note
@@ -346,6 +385,20 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<ConnectionScope>(
+      demoStateProvider.select((s) => s.connectionScope),
+      (previous, next) {
+        if (previous != next) {
+          setState(() {
+            _pending = const <CoordinationRequest>[];
+            _loadedScope = null;
+            _reportPending.clear();
+            _loadError = null;
+          });
+        }
+      },
+    );
+
     final isConnected = ref.watch(
       demoStateProvider.select((s) => s.isConnected),
     );
@@ -379,9 +432,12 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
               title: 'Agent Escalations',
               message:
                   'Calls the agent attempted that its on-chain policy rejected. '
-                  'Approving re-submits the exact call under your Default rule '
-                  '(single-signer passkey); rejecting declines it. The recipient '
-                  'and amount shown are decoded from the call that executes.',
+                  'Approving re-submits the exact call signed with your owner '
+                  'passkey while the SDK selects the authorizing context rule; '
+                  'rejecting declines it. If the SDK cannot select one rule '
+                  '(error 7003), this transaction is not submitted and the '
+                  'request stays pending. The recipient and amount shown are '
+                  'decoded from the call that executes.',
               tint: SectionDescriptionTint.primary,
             ),
             const SizedBox(height: 12),
@@ -414,11 +470,7 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
 
     if (_loadError != null) {
       return [
-        ErrorCard(
-          message: _loadError!,
-          actionLabel: 'Retry',
-          onAction: _load,
-        ),
+        ErrorCard(message: _loadError!, actionLabel: 'Retry', onAction: _load),
       ];
     }
 
@@ -437,16 +489,18 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
     final flow = _resolveFlow();
     final cards = <Widget>[];
     for (final request in _pending) {
-      cards.add(_RequestCard(
-        request: request,
-        decoded: flow.decodeCall(request),
-        loadingAction: _busyAction[request.id],
-        enabled: !_actionInFlight,
-        needsReport: _reportPending.contains(request.id),
-        onApprove: () => _approve(request),
-        onReject: () => _reject(request),
-        onRetryReport: () => _retryReport(request),
-      ));
+      cards.add(
+        _RequestCard(
+          request: request,
+          decoded: flow.decodeCall(request),
+          loadingAction: _busyAction[request.id],
+          enabled: !_actionInFlight,
+          needsReport: _reportPending.contains(request.id),
+          onApprove: () => _approve(request),
+          onReject: () => _reject(request),
+          onRetryReport: () => _retryReport(request),
+        ),
+      );
       cards.add(const SizedBox(height: 12));
     }
     return cards;
@@ -535,8 +589,11 @@ class _SigningAsNote extends StatelessWidget {
         padding: kCardPadding,
         child: Row(
           children: [
-            Icon(Icons.verified_user_outlined,
-                size: 18, color: colorScheme.primary),
+            Icon(
+              Icons.verified_user_outlined,
+              size: 18,
+              color: colorScheme.primary,
+            ),
             const SizedBox(width: 8),
             Expanded(
               child: Text.rich(
@@ -658,10 +715,7 @@ class _ApprovedResultsCard extends StatelessWidget {
     final children = <Widget>[];
     for (var i = 0; i < results.length; i++) {
       if (i > 0) {
-        children.add(Divider(
-          height: 24,
-          color: colorScheme.outlineVariant,
-        ));
+        children.add(Divider(height: 24, color: colorScheme.outlineVariant));
       }
       children.add(_ApprovedResultTile(result: results[i]));
     }
@@ -669,9 +723,7 @@ class _ApprovedResultsCard extends StatelessWidget {
     return Card(
       elevation: 0,
       color: colorScheme.primaryContainer,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: Padding(
         padding: kCardPadding,
         child: Column(
@@ -681,8 +733,11 @@ class _ApprovedResultsCard extends StatelessWidget {
               header: true,
               child: Row(
                 children: [
-                  Icon(Icons.check_circle_outline,
-                      size: 18, color: colorScheme.onPrimaryContainer),
+                  Icon(
+                    Icons.check_circle_outline,
+                    size: 18,
+                    color: colorScheme.onPrimaryContainer,
+                  ),
                   const SizedBox(width: 6),
                   Text(
                     'Approved',
@@ -784,15 +839,19 @@ class _ApprovedHashContent extends StatelessWidget {
               value: hash,
               excludeSemantics: true,
               child: OutlinedButton.icon(
-                onPressed: () => unawaited(copyAndToast(
-                  context,
-                  hash,
-                  message: 'Transaction hash copied',
-                  announce: true,
-                )),
+                onPressed: () => unawaited(
+                  copyAndToast(
+                    context,
+                    hash,
+                    message: 'Transaction hash copied',
+                    announce: true,
+                  ),
+                ),
                 style: OutlinedButton.styleFrom(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
                   minimumSize: Size.zero,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   side: BorderSide(color: color.withAlpha(80)),
@@ -806,15 +865,19 @@ class _ApprovedHashContent extends StatelessWidget {
             TextButton.icon(
               onPressed: () => unawaited(openTxInExplorer(hash)),
               style: TextButton.styleFrom(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 foregroundColor: color,
               ),
               icon: const Icon(Icons.open_in_new, size: 16),
-              label:
-                  const Text('View on Explorer', style: TextStyle(fontSize: 12)),
+              label: const Text(
+                'View on Explorer',
+                style: TextStyle(fontSize: 12),
+              ),
             ),
           ],
         ),
@@ -902,10 +965,7 @@ class _RequestCard extends StatelessWidget {
               value: truncateAddress(request.target),
               monospace: true,
             ),
-            KeyValueRow.text(
-              label: 'Function',
-              value: request.targetFn,
-            ),
+            KeyValueRow.text(label: 'Function', value: request.targetFn),
             ..._buildDecodedRows(context, textTheme, colorScheme),
             const SizedBox(height: 16),
             if (needsReport)
@@ -964,8 +1024,11 @@ class _RequestCard extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.warning_amber_outlined,
-                  size: 18, color: colorScheme.error),
+              Icon(
+                Icons.warning_amber_outlined,
+                size: 18,
+                color: colorScheme.error,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -1023,8 +1086,11 @@ class _RequestCard extends StatelessWidget {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Icons.check_circle_outline,
-                size: 18, color: colorScheme.primary),
+            Icon(
+              Icons.check_circle_outline,
+              size: 18,
+              color: colorScheme.primary,
+            ),
             const SizedBox(width: 8),
             Expanded(
               child: Text(

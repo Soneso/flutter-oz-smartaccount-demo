@@ -44,7 +44,6 @@ class _PreconnectedDemoState extends DemoStateNotifier {
   WalletConnectionState build() {
     return const WalletConnectionState(
       isConnected: true,
-      isDeployed: true,
       contractId: AccountSignersFixtures.defaultContractId,
       credentialId: AccountSignersFixtures.defaultCredentialId,
     );
@@ -60,9 +59,7 @@ Widget _wrap(AccountSignersFlow? flow, {bool isConnected = true}) {
         demoStateProvider.overrideWith(DemoStateNotifier.new),
       activityLogProvider.overrideWith(ActivityLogNotifier.new),
     ],
-    child: MaterialApp(
-      home: KnownSignersScreen(flow: flow),
-    ),
+    child: MaterialApp(home: KnownSignersScreen(flow: flow)),
   );
 }
 
@@ -90,8 +87,9 @@ void main() {
       );
     });
 
-    testWidgets('does not show the Refresh button when not connected',
-        (tester) async {
+    testWidgets('does not show the Refresh button when not connected', (
+      tester,
+    ) async {
       await tester.pumpWidget(_wrap(null, isConnected: false));
       await tester.pump();
 
@@ -158,12 +156,16 @@ void main() {
         _ruleWithSigners(
           id: 1,
           name: 'r1',
-          signers: [OZDelegatedSigner(AccountSignersFixtures.delegatedAddress1)],
+          signers: [
+            OZDelegatedSigner(AccountSignersFixtures.delegatedAddress1),
+          ],
         ),
         _ruleWithSigners(
           id: 2,
           name: 'r2',
-          signers: [OZDelegatedSigner(AccountSignersFixtures.delegatedAddress2)],
+          signers: [
+            OZDelegatedSigner(AccountSignersFixtures.delegatedAddress2),
+          ],
         ),
       ];
 
@@ -180,7 +182,9 @@ void main() {
         _ruleWithSigners(
           id: 1,
           name: 'r1',
-          signers: [OZDelegatedSigner(AccountSignersFixtures.delegatedAddress1)],
+          signers: [
+            OZDelegatedSigner(AccountSignersFixtures.delegatedAddress1),
+          ],
         ),
       ];
 
@@ -191,14 +195,17 @@ void main() {
       expect(find.text('1 signer'), findsOneWidget);
     });
 
-    testWidgets('rule chip renders "#{id}" prefix and rule name',
-        (tester) async {
+    testWidgets('rule chip renders "#{id}" prefix and rule name', (
+      tester,
+    ) async {
       final deps = AccountSignersFixtures.makeFlowWithDeps();
       deps.contextRuleManager.rules = <OZParsedContextRule>[
         _ruleWithSigners(
           id: 7,
           name: 'My Rule',
-          signers: [OZDelegatedSigner(AccountSignersFixtures.delegatedAddress1)],
+          signers: [
+            OZDelegatedSigner(AccountSignersFixtures.delegatedAddress1),
+          ],
         ),
       ];
 
@@ -210,14 +217,17 @@ void main() {
       expect(find.text('My Rule'), findsOneWidget);
     });
 
-    testWidgets('rule chip shows "Unnamed Rule" when the name is blank',
-        (tester) async {
+    testWidgets('rule chip shows "Unnamed Rule" when the name is blank', (
+      tester,
+    ) async {
       final deps = AccountSignersFixtures.makeFlowWithDeps();
       deps.contextRuleManager.rules = <OZParsedContextRule>[
         _ruleWithSigners(
           id: 9,
           name: '',
-          signers: [OZDelegatedSigner(AccountSignersFixtures.delegatedAddress1)],
+          signers: [
+            OZDelegatedSigner(AccountSignersFixtures.delegatedAddress1),
+          ],
         ),
       ];
 
@@ -228,14 +238,17 @@ void main() {
       expect(find.text('Unnamed Rule'), findsOneWidget);
     });
 
-    testWidgets('renders the G-Address type badge for delegated signers',
-        (tester) async {
+    testWidgets('renders the G-Address type badge for delegated signers', (
+      tester,
+    ) async {
       final deps = AccountSignersFixtures.makeFlowWithDeps();
       deps.contextRuleManager.rules = <OZParsedContextRule>[
         _ruleWithSigners(
           id: 1,
           name: 'r1',
-          signers: [OZDelegatedSigner(AccountSignersFixtures.delegatedAddress1)],
+          signers: [
+            OZDelegatedSigner(AccountSignersFixtures.delegatedAddress1),
+          ],
         ),
       ];
 
@@ -260,10 +273,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
 
-      expect(
-        find.textContaining('Failed to load signers:'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('Failed to load signers:'), findsOneWidget);
     });
   });
 

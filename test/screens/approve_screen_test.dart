@@ -36,7 +36,6 @@ class _PreconnectedDemoState extends DemoStateNotifier {
   WalletConnectionState build() {
     return WalletConnectionState(
       isConnected: true,
-      isDeployed: true,
       contractId: ApproveFixtures.defaultContractId,
       credentialId: ApproveFixtures.defaultCredentialId,
       demoTokenContractId: demoTokenContractId,
@@ -55,19 +54,15 @@ Widget _wrap({
     overrides: [
       if (isConnected)
         demoStateProvider.overrideWith(
-          () => _PreconnectedDemoState(
-            demoTokenContractId: demoTokenContractId,
-          ),
+          () =>
+              _PreconnectedDemoState(demoTokenContractId: demoTokenContractId),
         )
       else
         demoStateProvider.overrideWith(DemoStateNotifier.new),
       activityLogProvider.overrideWith(ActivityLogNotifier.new),
     ],
     child: MaterialApp(
-      home: ApproveScreen(
-        approveFlow: approveFlow,
-        transferFlow: transferFlow,
-      ),
+      home: ApproveScreen(approveFlow: approveFlow, transferFlow: transferFlow),
     ),
   );
 }
@@ -91,11 +86,13 @@ void main() {
         isConnected: false,
       );
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        isConnected: false,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          isConnected: false,
+        ),
+      );
       await tester.pump();
 
       expect(
@@ -110,11 +107,13 @@ void main() {
         isConnected: false,
       );
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        isConnected: false,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          isConnected: false,
+        ),
+      );
       await tester.pump();
 
       expect(find.text('Go Back'), findsOneWidget);
@@ -130,11 +129,13 @@ void main() {
       final approveDeps = ApproveFixtures.makeFlowWithDeps();
       final transferDeps = TransferFixtures.makeFlowWithDeps();
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        demoTokenContractId: ApproveFixtures.defaultTokenContract,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          demoTokenContractId: ApproveFixtures.defaultTokenContract,
+        ),
+      );
       await tester.pump();
 
       // "Approve" appears in AppBar + button — accept findsWidgets.
@@ -145,11 +146,13 @@ void main() {
       final approveDeps = ApproveFixtures.makeFlowWithDeps();
       final transferDeps = TransferFixtures.makeFlowWithDeps();
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        demoTokenContractId: ApproveFixtures.defaultTokenContract,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          demoTokenContractId: ApproveFixtures.defaultTokenContract,
+        ),
+      );
       await tester.pump();
 
       expect(find.text('Token Allowance'), findsOneWidget);
@@ -159,11 +162,13 @@ void main() {
       final approveDeps = ApproveFixtures.makeFlowWithDeps();
       final transferDeps = TransferFixtures.makeFlowWithDeps();
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        demoTokenContractId: ApproveFixtures.defaultTokenContract,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          demoTokenContractId: ApproveFixtures.defaultTokenContract,
+        ),
+      );
       await tester.pump();
 
       expect(find.text('DEMO Balance'), findsOneWidget);
@@ -173,11 +178,13 @@ void main() {
       final approveDeps = ApproveFixtures.makeFlowWithDeps();
       final transferDeps = TransferFixtures.makeFlowWithDeps();
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        demoTokenContractId: ApproveFixtures.defaultTokenContract,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          demoTokenContractId: ApproveFixtures.defaultTokenContract,
+        ),
+      );
       await tester.pump();
 
       expect(find.text('Token Contract'), findsOneWidget);
@@ -189,10 +196,9 @@ void main() {
         final approveDeps = ApproveFixtures.makeFlowWithDeps();
         final transferDeps = TransferFixtures.makeFlowWithDeps();
 
-        await tester.pumpWidget(_wrap(
-          approveFlow: approveDeps.flow,
-          transferFlow: transferDeps.flow,
-        ));
+        await tester.pumpWidget(
+          _wrap(approveFlow: approveDeps.flow, transferFlow: transferDeps.flow),
+        );
         await tester.pump();
 
         expect(find.text('DEMO token not deployed'), findsOneWidget);
@@ -203,11 +209,13 @@ void main() {
       final approveDeps = ApproveFixtures.makeFlowWithDeps();
       final transferDeps = TransferFixtures.makeFlowWithDeps();
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        demoTokenContractId: ApproveFixtures.defaultTokenContract,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          demoTokenContractId: ApproveFixtures.defaultTokenContract,
+        ),
+      );
       await tester.pump();
 
       expect(find.text('Spender Address'), findsOneWidget);
@@ -217,11 +225,13 @@ void main() {
       final approveDeps = ApproveFixtures.makeFlowWithDeps();
       final transferDeps = TransferFixtures.makeFlowWithDeps();
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        demoTokenContractId: ApproveFixtures.defaultTokenContract,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          demoTokenContractId: ApproveFixtures.defaultTokenContract,
+        ),
+      );
       await tester.pump();
 
       expect(find.text('Amount'), findsOneWidget);
@@ -231,11 +241,13 @@ void main() {
       final approveDeps = ApproveFixtures.makeFlowWithDeps();
       final transferDeps = TransferFixtures.makeFlowWithDeps();
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        demoTokenContractId: ApproveFixtures.defaultTokenContract,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          demoTokenContractId: ApproveFixtures.defaultTokenContract,
+        ),
+      );
       await tester.pump();
 
       expect(find.text('Expiration'), findsOneWidget);
@@ -247,33 +259,35 @@ void main() {
   // -------------------------------------------------------------------------
 
   group('ApproveScreen — validation', () {
-    testWidgets('spender helper text shows verbatim supporting text',
-        (tester) async {
+    testWidgets('spender helper text shows verbatim supporting text', (
+      tester,
+    ) async {
       final approveDeps = ApproveFixtures.makeFlowWithDeps();
       final transferDeps = TransferFixtures.makeFlowWithDeps();
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        demoTokenContractId: ApproveFixtures.defaultTokenContract,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          demoTokenContractId: ApproveFixtures.defaultTokenContract,
+        ),
+      );
       await tester.pump();
 
-      expect(
-        find.text('Address to grant the allowance to'),
-        findsOneWidget,
-      );
+      expect(find.text('Address to grant the allowance to'), findsOneWidget);
     });
 
     testWidgets('rejects malformed spender input', (tester) async {
       final approveDeps = ApproveFixtures.makeFlowWithDeps();
       final transferDeps = TransferFixtures.makeFlowWithDeps();
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        demoTokenContractId: ApproveFixtures.defaultTokenContract,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          demoTokenContractId: ApproveFixtures.defaultTokenContract,
+        ),
+      );
       await tester.pump();
 
       await tester.enterText(find.byType(TextField).first, 'not-an-address');
@@ -291,11 +305,13 @@ void main() {
       final approveDeps = ApproveFixtures.makeFlowWithDeps();
       final transferDeps = TransferFixtures.makeFlowWithDeps();
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        demoTokenContractId: ApproveFixtures.defaultTokenContract,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          demoTokenContractId: ApproveFixtures.defaultTokenContract,
+        ),
+      );
       await tester.pump();
 
       await tester.enterText(find.byType(TextField).at(1), '1e10');
@@ -317,11 +333,13 @@ void main() {
       approveDeps.contractCall.result = ApproveFixtures.successResult();
       final transferDeps = TransferFixtures.makeFlowWithDeps();
 
-      await tester.pumpWidget(_wrap(
-        approveFlow: approveDeps.flow,
-        transferFlow: transferDeps.flow,
-        demoTokenContractId: ApproveFixtures.defaultTokenContract,
-      ));
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          demoTokenContractId: ApproveFixtures.defaultTokenContract,
+        ),
+      );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
 

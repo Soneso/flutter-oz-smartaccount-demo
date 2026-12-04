@@ -1,9 +1,8 @@
 /// Card widget for a single pending (undeployed) credential.
 ///
-/// Displays a truncated credential ID and contract ID alongside "Retry Deploy"
-/// and "Delete" action buttons. The screen controls enabled state based on
-/// which section is active; this widget exposes [enabled] and [isDeploying]
-/// to drive those states.
+/// Displays a truncated credential ID and contract ID alongside optional
+/// "Retry Deploy" and "Delete" action buttons. The screen controls enabled
+/// state, per-row deployment progress, and connected-row retry suppression.
 library;
 
 import 'package:flutter/material.dart';
@@ -21,11 +20,10 @@ import 'loading_button.dart';
 /// Layout:
 /// - Truncated credential ID (first 12 / last 8 characters).
 /// - Truncated contract ID (first 12 / last 12 characters), or "Unknown".
-/// - "Retry Deploy" (primary, left) and "Delete" (outlined, right) buttons.
+/// - "Retry Deploy" (primary, left, shown when [showRetryDeploy] is true)
+///   and "Delete" (outlined, right) buttons.
 ///
 /// Inline error [errorMessage] is shown beneath the buttons when non-null.
-/// The card uses a surface background with an error-coloured border to draw
-/// attention to the undeployed state while maintaining Material 3 AA contrast.
 class PendingCredentialCard extends StatelessWidget {
   /// Creates a [PendingCredentialCard].
   const PendingCredentialCard({
@@ -34,6 +32,8 @@ class PendingCredentialCard extends StatelessWidget {
     this.nickname,
     this.enabled = true,
     this.isDeploying = false,
+    this.deployProgress,
+    this.showRetryDeploy = true,
     this.errorMessage,
     required this.onRetryDeploy,
     required this.onDelete,
@@ -51,13 +51,26 @@ class PendingCredentialCard extends StatelessWidget {
 
   /// Whether the action buttons are interactive.
   ///
-  /// Set to false when another section is in-flight.
+  /// Set to false when any connection or pending action is in-flight.
   final bool enabled;
 
-  /// True while the "Retry Deploy" action is executing for this specific card.
+  /// True while "Retry Deploy" is executing for this specific card.
   ///
-  /// Disables both buttons and shows the deploying spinner on "Retry Deploy".
+  /// Disables both buttons and shows the deploying spinner + progress on
+  /// "Retry Deploy". Delete never shows deployment progress.
   final bool isDeploying;
+
+  /// Dynamic phase text shown on "Retry Deploy" while [isDeploying] is true
+  /// (for example `"Deploying..."`, `"Deploying contract..."`,
+  /// `"Deploying demo token..."`).
+  final String? deployProgress;
+
+  /// Whether the "Retry Deploy" button is rendered.
+  ///
+  /// Suppressed on idle rows whose credential is already connected; kept
+  /// visible while [isDeploying] is true so progress remains visible through
+  /// post-reconciliation provisioning.
+  final bool showRetryDeploy;
 
   /// Inline error shown beneath the buttons when non-null.
   final String? errorMessage;
@@ -72,7 +85,11 @@ class PendingCredentialCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final displayCredId = truncateCredentialId(credentialId, nickname: nickname);
+    final displayCredId = truncateCredentialId(
+      credentialId,
+      nickname: nickname,
+    );
+    final actionsEnabled = enabled && !isDeploying;
 
     return Semantics(
       container: true,
@@ -83,9 +100,7 @@ class PendingCredentialCard extends StatelessWidget {
         decoration: BoxDecoration(
           color: colorScheme.surface,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: colorScheme.error.withAlpha(80),
-          ),
+          border: Border.all(color: colorScheme.error.withAlpha(80)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -104,23 +119,29 @@ class PendingCredentialCard extends StatelessWidget {
             const SizedBox(height: 12),
             Row(
               children: [
-                Expanded(
-                  child: Semantics(
-                    enabled: enabled && !isDeploying,
-                    child: LoadingButton(
-                      label: 'Retry Deploy',
-                      loadingLabel: 'Deploying...',
-                      action: onRetryDeploy,
+                if (showRetryDeploy) ...[
+                  Expanded(
+                    child: Semantics(
+                      enabled: actionsEnabled,
+                      child: LoadingButton(
+                        label: 'Retry Deploy',
+                        loadingLabel: 'Deploying...',
+                        loadingProgress: isDeploying ? deployProgress : null,
+                        enabled: actionsEnabled,
+                        isLoading: isDeploying,
+                        action: onRetryDeploy,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 10),
+                  const SizedBox(width: 10),
+                ],
                 Expanded(
                   child: Semantics(
-                    enabled: enabled && !isDeploying,
+                    enabled: actionsEnabled,
                     child: LoadingButton(
                       label: 'Delete',
                       style: LoadingButtonStyle.outlined,
+                      enabled: actionsEnabled,
                       action: onDelete,
                     ),
                   ),

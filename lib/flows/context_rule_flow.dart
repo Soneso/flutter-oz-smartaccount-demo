@@ -44,7 +44,8 @@ import 'context_rule_edit_types.dart';
 import 'context_rule_edit_types.dart' as edit_types;
 import 'context_rule_flow_adapters.dart';
 import 'multi_signer_registrar.dart';
-import 'signer_info.dart' show Ed25519SignerIdentity, extractSignerInfos, SignerInfo;
+import 'signer_info.dart'
+    show Ed25519SignerIdentity, extractSignerInfos, SignerInfo;
 import 'transfer_flow.dart' show TransferFlow;
 
 export 'context_rule_edit_types.dart';
@@ -65,13 +66,13 @@ part 'context_rule_edit_orchestrator.dart';
 final class LoadAvailableSignersResult {
   /// Constructs a successful result with the loaded [signers] list.
   const LoadAvailableSignersResult.success(this.signers)
-      : error = null,
-        isSuccess = true;
+    : error = null,
+      isSuccess = true;
 
   /// Constructs a failure result carrying the classified [error].
   const LoadAvailableSignersResult.failure(this.error)
-      : signers = const <SignerInfo>[],
-        isSuccess = false;
+    : signers = const <SignerInfo>[],
+      isSuccess = false;
 
   /// True when the signers list was loaded successfully.
   final bool isSuccess;
@@ -103,11 +104,11 @@ final class ContextRuleFlow with MultiSignerRegistrar {
     required ContextRuleFlowManagerType contextRuleManager,
     ContextRuleBuilderEnvironmentType? environment,
     Random? secureRandom,
-  })  : _demoState = demoState,
-        _activityLog = activityLog,
-        _contextRuleManager = contextRuleManager,
-        _environment = environment,
-        _secureRandom = secureRandom ?? Random.secure();
+  }) : _demoState = demoState,
+       _activityLog = activityLog,
+       _contextRuleManager = contextRuleManager,
+       _environment = environment,
+       _secureRandom = secureRandom ?? Random.secure();
 
   final DemoStateNotifier _demoState;
   final ActivityLogNotifier _activityLog;
@@ -186,9 +187,11 @@ final class ContextRuleFlow with MultiSignerRegistrar {
     _isRemoving = true;
     try {
       _activityLog.info('Removing context rule (requires authorization)...');
-      final result = await _contextRuleManager.removeContextRule(
-        id: ruleId,
-        selectedSigners: selectedSigners,
+      final result = await withReadableRuleErrors(
+        () => _contextRuleManager.removeContextRule(
+          id: ruleId,
+          selectedSigners: selectedSigners,
+        ),
       );
       if (!result.success) {
         // Surface the SDK error verbatim. The simulation re-error and the
@@ -227,12 +230,16 @@ final class ContextRuleFlow with MultiSignerRegistrar {
     }
     try {
       final rules = await _contextRuleManager.listContextRules();
-      final signers =
-          _extractSigners(rules, connectedCredentialId: state.credentialId);
+      final signers = _extractSigners(
+        rules,
+        connectedCredentialId: state.credentialId,
+      );
       return LoadAvailableSignersResult.success(signers);
     } catch (e) {
-      final classified =
-          classifyError(e, context: 'Failed to load available signers');
+      final classified = classifyError(
+        e,
+        context: 'Failed to load available signers',
+      );
       _activityLog.error(classified.message);
       return LoadAvailableSignersResult.failure(classified);
     }
@@ -315,8 +322,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   /// transports (enabling cross-device authentication).
   Future<List<OZSelectedSigner>> buildSelectedSigners(
     List<SignerInfo> signers,
-  ) =>
-      SelectedSignerBuilder.fromInfos(signers, storage: _demoState.storage);
+  ) => SelectedSignerBuilder.fromInfos(signers, storage: _demoState.storage);
 
   // -------------------------------------------------------------------------
   // Public: validateDelegatedSecret
@@ -354,8 +360,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   static ({Uint8List? rawSeed, String? error}) validateEd25519Secret(
     Uint8List expectedPublicKey,
     String hexInput,
-  ) =>
-      TransferFlow.validateEd25519Secret(expectedPublicKey, hexInput);
+  ) => TransferFlow.validateEd25519Secret(expectedPublicKey, hexInput);
 
   // -------------------------------------------------------------------------
   // Public: classifyRemovalError
@@ -419,13 +424,15 @@ final class ContextRuleFlow with MultiSignerRegistrar {
 
       final OZTransactionResult result;
       try {
-        result = await _contextRuleManager.addContextRule(
-          contextType: contextType,
-          name: name,
-          validUntil: validUntil,
-          signers: signers,
-          policies: policiesMap,
-          selectedSigners: selectedSigners,
+        result = await withReadableRuleErrors(
+          () => _contextRuleManager.addContextRule(
+            contextType: contextType,
+            name: name,
+            validUntil: validUntil,
+            signers: signers,
+            policies: policiesMap,
+            selectedSigners: selectedSigners,
+          ),
         );
       } on WebAuthnCancelled {
         _activityLog.info('Passkey authentication cancelled');
@@ -434,23 +441,19 @@ final class ContextRuleFlow with MultiSignerRegistrar {
           error: 'Passkey authentication cancelled',
         );
       } catch (e) {
-        final classified =
-            classifyError(e, context: 'Failed to create context rule');
-        _activityLog.error(classified.message);
-        return ContextRuleResult(
-          success: false,
-          error: classified.message,
+        final classified = classifyError(
+          e,
+          context: 'Failed to create context rule',
         );
+        _activityLog.error(classified.message);
+        return ContextRuleResult(success: false, error: classified.message);
       }
 
       if (!result.success) {
         final message =
             'Failed to create context rule: ${result.error ?? "Unknown error"}';
         _activityLog.error(message);
-        return ContextRuleResult(
-          success: false,
-          error: message,
-        );
+        return ContextRuleResult(success: false, error: message);
       }
 
       final hash = result.hash ?? '';
@@ -471,9 +474,10 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   /// rule on the connected account, deduplicated by signer identity.
   ///
   /// [excludeCredentialId] filters out the entry whose Base64URL credential
-  /// ID matches — typically the wallet owner's own passkey, which is
-  /// already authoritative on the Default rule and adds no signing power
-  /// when attached to a new rule.
+  /// ID matches, typically the wallet owner's own passkey, which is already
+  /// registered on the wallet's initial Default rule and is omitted here so
+  /// this picker lists additional passkeys rather than repeating the owner's
+  /// passkey in new rules.
   ///
   /// Only WebAuthn signers whose verifier address matches the configured
   /// WebAuthn verifier are returned; Ed25519 / generic external signers
@@ -576,9 +580,11 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   // Public: context-type builders
   // -------------------------------------------------------------------------
 
-  /// Builds the `Default` context-type marker. Matches operations that do
-  /// not match any more-specific rule.
-  OZContextRuleType buildDefaultContextType() => const OZContextRuleTypeDefault();
+  /// Builds the `Default` context-type marker. Matches any operation; within
+  /// a signer-matching tier a specific rule wins over Default, and a lone
+  /// candidate is chosen regardless of its signers.
+  OZContextRuleType buildDefaultContextType() =>
+      const OZContextRuleTypeDefault();
 
   /// Builds a `CallContract` context type targeting [contractAddress].
   ///
@@ -670,8 +676,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
 
   /// Returns the configured WebAuthn verifier C-address. Null when no
   /// environment is configured.
-  String? get webauthnVerifierAddress =>
-      _environment?.webauthnVerifierAddress;
+  String? get webauthnVerifierAddress => _environment?.webauthnVerifierAddress;
 
   // -------------------------------------------------------------------------
   // Public: classifyAddRuleError
@@ -741,8 +746,9 @@ final class ContextRuleFlow with MultiSignerRegistrar {
     if (smartAccount == null) return null;
 
     final env = _requireEnvironment('readPolicyParams');
-    final known =
-        config.recognizedPolicies.where((p) => p.address == policyAddress);
+    final known = config.recognizedPolicies.where(
+      (p) => p.address == policyAddress,
+    );
     if (known.isEmpty) return null;
     final policyType = known.first.type;
 
@@ -904,8 +910,13 @@ final class ContextRuleFlow with MultiSignerRegistrar {
         final f = await step(
           stepName: sn,
           precondition: () => _requireOnChainId(
-              entry.onChainId, sn, 'Signer is missing its on-chain ID.',
-              completed: completed, totalOps: totalOps, hashes: hashes),
+            entry.onChainId,
+            sn,
+            'Signer is missing its on-chain ID.',
+            completed: completed,
+            totalOps: totalOps,
+            hashes: hashes,
+          ),
           call: () => _contextRuleManager.removeSignerFromRule(
             ruleId: ruleId,
             signerId: entry.onChainId!,
@@ -921,7 +932,10 @@ final class ContextRuleFlow with MultiSignerRegistrar {
         final f = await step(
           stepName: 'Adding signer ${i + 1} of ${diff.newSigners.length}',
           call: () => _dispatchAddSigner(
-              ruleId: ruleId, entry: entry, selectedSigners: selectedSigners),
+            ruleId: ruleId,
+            entry: entry,
+            selectedSigners: selectedSigners,
+          ),
         );
         if (f != null) return f;
       }
@@ -932,19 +946,28 @@ final class ContextRuleFlow with MultiSignerRegistrar {
       // from chain so the user can resubmit the remaining diff.
       if (diff.newSigners.isNotEmpty && _hasPolicyOrExpiryWork(diff)) {
         return _authGuardPartialResult(
-            completed: completed, totalOps: totalOps, hashes: hashes);
+          completed: completed,
+          totalOps: totalOps,
+          hashes: hashes,
+        );
       }
 
       // Step 5: remove policies.
       for (var i = 0; i < diff.removedPolicies.length; i++) {
         final entry = diff.removedPolicies[i];
-        final sn = 'Removing policy ${i + 1} of '
+        final sn =
+            'Removing policy ${i + 1} of '
             '${diff.removedPolicies.length}';
         final f = await step(
           stepName: sn,
           precondition: () => _requireOnChainId(
-              entry.onChainId, sn, 'Policy is missing its on-chain ID.',
-              completed: completed, totalOps: totalOps, hashes: hashes),
+            entry.onChainId,
+            sn,
+            'Policy is missing its on-chain ID.',
+            completed: completed,
+            totalOps: totalOps,
+            hashes: hashes,
+          ),
           call: () => _contextRuleManager.removePolicyFromRule(
             ruleId: ruleId,
             policyId: entry.onChainId!,
@@ -960,8 +983,13 @@ final class ContextRuleFlow with MultiSignerRegistrar {
         final sn = 'Adding policy ${i + 1} of ${diff.newPolicies.length}';
         final f = await step(
           stepName: sn,
-          precondition: () => _requireInstallSpec(entry.installSpec, sn,
-              completed: completed, totalOps: totalOps, hashes: hashes),
+          precondition: () => _requireInstallSpec(
+            entry.installSpec,
+            sn,
+            completed: completed,
+            totalOps: totalOps,
+            hashes: hashes,
+          ),
           call: () => _dispatchAddPolicy(
             ruleId: ruleId,
             policyAddress: entry.address,
@@ -990,7 +1018,8 @@ final class ContextRuleFlow with MultiSignerRegistrar {
                     totalOps: totalOps,
                     failedStep: base,
                     rawError: 'Policy is missing the updated threshold value.',
-                    hashes: hashes)
+                    hashes: hashes,
+                  )
                 : null,
             call: () => _contextRuleManager.setPolicyThreshold(
               ruleId: ruleId,
@@ -1008,12 +1037,13 @@ final class ContextRuleFlow with MultiSignerRegistrar {
         final removeStep = '$base (remove)';
         final readdStep = '$base (re-add)';
         final preflight = _modifiedPolicyDualPreflight(
-            entry: entry,
-            removeStep: removeStep,
-            readdStep: readdStep,
-            completed: completed,
-            totalOps: totalOps,
-            hashes: hashes);
+          entry: entry,
+          removeStep: removeStep,
+          readdStep: readdStep,
+          completed: completed,
+          totalOps: totalOps,
+          hashes: hashes,
+        );
         if (preflight != null) return preflight;
 
         final fRemove = await step(
@@ -1116,7 +1146,10 @@ final class ContextRuleFlow with MultiSignerRegistrar {
     List<OZParsedContextRule> rules, {
     String? connectedCredentialId,
   }) {
-    return extractSignerInfos(rules, connectedCredentialId: connectedCredentialId);
+    return extractSignerInfos(
+      rules,
+      connectedCredentialId: connectedCredentialId,
+    );
   }
 }
 

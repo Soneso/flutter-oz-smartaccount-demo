@@ -22,7 +22,8 @@ extension _ContextRuleEditOrchestrator on ContextRuleFlow {
     required int totalOps,
     required List<String> hashes,
   }) {
-    const authGuardMessage = 'Signer changes were applied successfully. '
+    const authGuardMessage =
+        'Signer changes were applied successfully. '
         'Policy and expiration updates were skipped because adding '
         "signers changes the rule's authorization requirements. Please "
         'edit the rule again to apply the remaining changes.';
@@ -106,16 +107,15 @@ extension _ContextRuleEditOrchestrator on ContextRuleFlow {
     required int completed,
     required int totalOps,
     required List<String> hashes,
-  }) =>
-      onChainId == null
-          ? _editFailure(
-              completedOps: completed,
-              totalOps: totalOps,
-              failedStep: stepName,
-              rawError: rawError,
-              hashes: hashes,
-            )
-          : null;
+  }) => onChainId == null
+      ? _editFailure(
+          completedOps: completed,
+          totalOps: totalOps,
+          failedStep: stepName,
+          rawError: rawError,
+          hashes: hashes,
+        )
+      : null;
 
   /// Pre-flight failure builder for [PolicyInstallSpec] nullability checks on
   /// policy install steps. Returns null when [spec] is set.
@@ -125,16 +125,15 @@ extension _ContextRuleEditOrchestrator on ContextRuleFlow {
     required int completed,
     required int totalOps,
     required List<String> hashes,
-  }) =>
-      spec == null
-          ? _editFailure(
-              completedOps: completed,
-              totalOps: totalOps,
-              failedStep: stepName,
-              rawError: 'Policy is missing install parameters.',
-              hashes: hashes,
-            )
-          : null;
+  }) => spec == null
+      ? _editFailure(
+          completedOps: completed,
+          totalOps: totalOps,
+          failedStep: stepName,
+          rawError: 'Policy is missing install parameters.',
+          hashes: hashes,
+        )
+      : null;
 
   /// Appends [hash] to [hashes] when non-null and non-empty.
   void _appendHash(List<String> hashes, String? hash) {
@@ -179,7 +178,7 @@ extension _ContextRuleEditOrchestrator on ContextRuleFlow {
       }
     }
     try {
-      final result = await call();
+      final result = await withReadableRuleErrors(call);
       if (!result.success) {
         return (
           completed: priorCompleted,
@@ -233,13 +232,14 @@ extension _ContextRuleEditOrchestrator on ContextRuleFlow {
         // External WebAuthn: keyData is laid out as [public key | credential
         // ID]. Both parts are recovered as raw bytes through the SDK
         // helpers, which own the secp256r1 public-key length.
-        final publicKey =
-            OZSmartAccountBuilders.getPublicKeyFromSigner(signer);
-        final credentialId =
-            OZSmartAccountBuilders.getCredentialIdFromSigner(signer);
+        final publicKey = OZSmartAccountBuilders.getPublicKeyFromSigner(signer);
+        final credentialId = OZSmartAccountBuilders.getCredentialIdFromSigner(
+          signer,
+        );
         if (publicKey == null || credentialId == null) {
           throw const DemoError(
-            message: 'Passkey signer keyData is too short to extract a '
+            message:
+                'Passkey signer keyData is too short to extract a '
                 'public key and credential ID.',
             category: DemoErrorCategory.validation,
           );
@@ -359,7 +359,9 @@ extension _ContextRuleEditOrchestrator on ContextRuleFlow {
       );
     }
     // Exhaustive match above covers all sealed subtypes; this is unreachable.
-    throw StateError('Unhandled PolicyInstallSpec subtype: ${spec.runtimeType}');
+    throw StateError(
+      'Unhandled PolicyInstallSpec subtype: ${spec.runtimeType}',
+    );
   }
 
   /// Extracts the threshold value from a [PolicyInstallSpecSimpleThreshold]

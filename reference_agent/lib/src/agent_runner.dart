@@ -97,8 +97,9 @@ final class AgentCallFailed extends AgentResult {
 }
 
 /// The escalated policy rejection was approved by the user. The agent learns
-/// the outcome by polling and does NOT re-submit — the mobile app re-submits
-/// the call under the Default rule and reports [resultHash].
+/// the outcome by polling and does NOT re-submit: the demo app signed the
+/// call with the owner's passkey while the SDK selected the authorizing
+/// context rule, and reported [resultHash].
 final class AgentEscalationApproved extends AgentResult {
   /// Constructs an escalation-approved result.
   const AgentEscalationApproved({
@@ -167,8 +168,7 @@ final class AgentEscalationPending extends AgentResult {
       'AgentEscalationPending(requestId: $requestId, attempts: $attempts)';
 }
 
-Future<void> _defaultSleep(Duration duration) =>
-    Future<void>.delayed(duration);
+Future<void> _defaultSleep(Duration duration) => Future<void>.delayed(duration);
 
 /// Orchestrates one autonomous agent cycle: connect, register, submit a scoped
 /// call, classify the outcome, and (on a policy rejection) escalate and poll.
@@ -192,13 +192,13 @@ class AgentRunner {
     required KeyPair agentKeypair,
     AgentLogger logger = const StdoutAgentLogger(),
     Future<void> Function(Duration) sleep = _defaultSleep,
-  })  : _session = session,
-        _contractCall = contractCall,
-        _coordination = coordination,
-        _signerAdapter = signerAdapter,
-        _agentKeypair = agentKeypair,
-        _logger = logger,
-        _sleep = sleep;
+  }) : _session = session,
+       _contractCall = contractCall,
+       _coordination = coordination,
+       _signerAdapter = signerAdapter,
+       _agentKeypair = agentKeypair,
+       _logger = logger,
+       _sleep = sleep;
 
   /// The resolved run configuration.
   final AgentConfig config;
@@ -231,31 +231,35 @@ class AgentRunner {
     final smartAccount = await _session.connect();
     _logger.info('Connected to smart account $smartAccount');
 
+    final args = _buildTransferArgs(smartAccount);
+    final selectedSigners = <OZSelectedSigner>[
+      OZSelectedSignerEd25519(
+        verifierAddress: config.ed25519VerifierAddress,
+        publicKey: _agentPublicKey,
+      ),
+    ];
+
+    // The signing keypair is only needed to authorise the scoped call below;
+    // escalation and polling never sign. Register it immediately before the
+    // call and drop the adapter's reference as soon as the attempt returns so
+    // the key is not retained across the escalation/poll window.
+    final CallOutcome outcome;
     _signerAdapter.add(config.ed25519VerifierAddress, _agentKeypair);
     try {
-      final args = _buildTransferArgs(smartAccount);
-      final selectedSigners = <OZSelectedSigner>[
-        OZSelectedSignerEd25519(
-          verifierAddress: config.ed25519VerifierAddress,
-          publicKey: _agentPublicKey,
-        ),
-      ];
-
-      final outcome = await _attemptCall(args, selectedSigners);
-
-      switch (outcome) {
-        case CallSucceeded(:final hash):
-          _logger.success('Scoped call confirmed. Hash: $hash');
-          return AgentCallSucceeded(hash);
-        case CallFailed(:final message):
-          _logger.error('Scoped call failed (not a policy rejection): $message');
-          return AgentCallFailed(message);
-        case CallRejected():
-          return _escalateAndPoll(outcome, args, smartAccount);
-      }
+      outcome = await _attemptCall(args, selectedSigners);
     } finally {
-      // Drop the adapter's reference to the signing keypair after the attempt.
       _signerAdapter.clearAll();
+    }
+
+    switch (outcome) {
+      case CallSucceeded(:final hash):
+        _logger.success('Scoped call confirmed. Hash: $hash');
+        return AgentCallSucceeded(hash);
+      case CallFailed(:final message):
+        _logger.error('Scoped call failed (not a policy rejection): $message');
+        return AgentCallFailed(message);
+      case CallRejected():
+        return _escalateAndPoll(outcome, args, smartAccount);
     }
   }
 
@@ -289,8 +293,9 @@ class AgentRunner {
       'Escalating to ${config.coordinationBaseUrl}.',
     );
 
-    final encodedArgs =
-        args.map((a) => a.toBase64EncodedXdrString()).toList(growable: false);
+    final encodedArgs = args
+        .map((a) => a.toBase64EncodedXdrString())
+        .toList(growable: false);
 
     final created = await _coordination.createRequest(
       smartAccount: smartAccount,
@@ -326,8 +331,8 @@ class AgentRunner {
           final resultHash = current.resultHash ?? '';
           _logger.success(
             'Escalation approved by user. resultHash=$resultHash. '
-            'The mobile app re-submitted under the Default rule; the agent '
-            'does not re-submit.',
+            'The demo app signed with the owner passkey and the SDK selected '
+            'the authorizing rule; the agent does not re-submit.',
           );
           return AgentEscalationApproved(
             requestId: requestId,

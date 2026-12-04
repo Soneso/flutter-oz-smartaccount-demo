@@ -33,10 +33,7 @@ Widget _wrap(
       contextRuleFlowProvider.overrideWithValue(flow),
     ],
     child: MaterialApp(
-      home: ContextRuleBuilderScreen(
-        flow: flow,
-        editRuleId: editRuleId,
-      ),
+      home: ContextRuleBuilderScreen(flow: flow, editRuleId: editRuleId),
     ),
   );
 }
@@ -114,8 +111,9 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('ContextRuleBuilderScreen — sections render', () {
-    testWidgets('renders Rule Name field with canonical placeholder',
-        (tester) async {
+    testWidgets('renders Rule Name field with canonical placeholder', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1080, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -162,8 +160,9 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('ContextRuleBuilderScreen — rule name field', () {
-    testWidgets('typing into the field updates the displayed text',
-        (tester) async {
+    testWidgets('typing into the field updates the displayed text', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1080, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -214,11 +213,12 @@ void main() {
         await tester.tap(find.text('Add Delegated Signer'));
         await tester.pumpAndSettle();
 
-        FilledButton submitButton() =>
-            tester.widget<FilledButton>(find.ancestor(
-              of: find.text('Create Context Rule'),
-              matching: find.byType(FilledButton),
-            ));
+        FilledButton submitButton() => tester.widget<FilledButton>(
+          find.ancestor(
+            of: find.text('Create Context Rule'),
+            matching: find.byType(FilledButton),
+          ),
+        );
 
         expect(submitButton().onPressed, isNull);
 
@@ -238,8 +238,9 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('ContextRuleBuilderScreen — primary CTA', () {
-    testWidgets('Create Context Rule button is disabled when form is empty',
-        (tester) async {
+    testWidgets('Create Context Rule button is disabled when form is empty', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1080, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -255,9 +256,11 @@ void main() {
       final button = tester
           .widgetList<FilledButton>(find.byType(FilledButton))
           .firstWhere(
-            (b) => (b.child is Text) && (b.child as Text).data ==
-                'Create Context Rule',
-            orElse: () => const FilledButton(onPressed: null, child: SizedBox()),
+            (b) =>
+                (b.child is Text) &&
+                (b.child as Text).data == 'Create Context Rule',
+            orElse: () =>
+                const FilledButton(onPressed: null, child: SizedBox()),
           );
       expect(button.onPressed, isNull);
     });
@@ -280,7 +283,10 @@ void main() {
 
         final mgr = MockContextRuleFlowManager()
           ..rules = const []
-          ..addResult = const OZTransactionResult(success: true, hash: 'abc123def456');
+          ..addResult = const OZTransactionResult(
+            success: true,
+            hash: 'abc123def456',
+          );
         final flow = _makeFlow(manager: mgr);
         await tester.pumpWidget(_wrap(flow));
         await tester.pump();
@@ -530,7 +536,10 @@ void main() {
               signers: [OZDelegatedSigner(fixtureDelegatedAddress2)],
             ),
           ]
-          ..addResult = const OZTransactionResult(success: true, hash: 'multi-h');
+          ..addResult = const OZTransactionResult(
+            success: true,
+            hash: 'multi-h',
+          );
         final flow = _makeFlow(manager: mgr);
         await tester.pumpWidget(_wrap(flow));
         await tester.pump();
@@ -577,50 +586,49 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('ContextRuleBuilderScreen — failure', () {
-    testWidgets(
-      'failure response shows error card and preserves form',
-      (tester) async {
-        tester.view.physicalSize = const Size(1080, 2400);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(() {
-          tester.view.resetPhysicalSize();
-          tester.view.resetDevicePixelRatio();
-        });
+    testWidgets('failure response shows error card and preserves form', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
 
-        final mgr = MockContextRuleFlowManager()
-          ..rules = const []
-          ..addResult = const OZTransactionResult(
-            success: false,
-            error: 'on-chain rejected',
-          );
-        final flow = _makeFlow(manager: mgr);
-        await tester.pumpWidget(_wrap(flow));
-        await tester.pump();
-
-        await tester.enterText(
-          find.widgetWithText(TextField, 'Rule Name'),
-          'TestRule',
+      final mgr = MockContextRuleFlowManager()
+        ..rules = const []
+        ..addResult = const OZTransactionResult(
+          success: false,
+          error: 'on-chain rejected',
         );
-        await tester.pumpAndSettle();
-        await tester.enterText(
-          find.widgetWithText(TextField, 'Stellar Address (G-address)'),
-          fixtureDelegatedAddress1,
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Add Delegated Signer'));
-        await tester.pumpAndSettle();
+      final flow = _makeFlow(manager: mgr);
+      await tester.pumpWidget(_wrap(flow));
+      await tester.pump();
 
-        await tester.tap(find.text('Create Context Rule'));
-        await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Rule Name'),
+        'TestRule',
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Stellar Address (G-address)'),
+        fixtureDelegatedAddress1,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add Delegated Signer'));
+      await tester.pumpAndSettle();
 
-        // Form remains visible (name field still present) and no Go Back
-        // button is rendered.
-        expect(find.text('Rule Name'), findsOneWidget);
-        expect(find.text('Go Back'), findsNothing);
-        // Some error text is rendered (classifier may rewrite the body).
-        expect(find.text('Transaction Successful'), findsNothing);
-      },
-    );
+      await tester.tap(find.text('Create Context Rule'));
+      await tester.pumpAndSettle();
+
+      // Form remains visible (name field still present) and no Go Back
+      // button is rendered.
+      expect(find.text('Rule Name'), findsOneWidget);
+      expect(find.text('Go Back'), findsNothing);
+      // Some error text is rendered (classifier may rewrite the body).
+      expect(find.text('Transaction Successful'), findsNothing);
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -628,8 +636,9 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('ContextRuleBuilderScreen — edit-mode', () {
-    testWidgets('shows "Edit Context Rule" title when editRuleId is supplied',
-        (tester) async {
+    testWidgets('shows "Edit Context Rule" title when editRuleId is supplied', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(1080, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -678,9 +687,7 @@ void main() {
         });
 
         final mgr = MockContextRuleFlowManager()
-          ..rules = [
-            makeRule(id: 12, name: 'LoadedRule'),
-          ];
+          ..rules = [makeRule(id: 12, name: 'LoadedRule')];
         final flow = _makeFlow(manager: mgr);
         await tester.pumpWidget(_wrap(flow, editRuleId: 12));
         await tester.pumpAndSettle();
@@ -732,10 +739,8 @@ void main() {
               (b) =>
                   (b.child is Text) &&
                   (b.child as Text).data == 'Apply Changes',
-              orElse: () => const FilledButton(
-                onPressed: null,
-                child: SizedBox(),
-              ),
+              orElse: () =>
+                  const FilledButton(onPressed: null, child: SizedBox()),
             );
         expect(button.onPressed, isNull);
       },
@@ -764,68 +769,66 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.textContaining('Pending changes: name update'),
-            findsOneWidget);
+        expect(
+          find.textContaining('Pending changes: name update'),
+          findsOneWidget,
+        );
         expect(find.text('1 passkey prompt(s) required'), findsOneWidget);
       },
     );
 
-    testWidgets(
-      'edit submit on a multi-passkey rule opens the signer picker '
-      'instead of submitting single-signer',
-      (tester) async {
-        tester.view.physicalSize = const Size(1080, 2400);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(() {
-          tester.view.resetPhysicalSize();
-          tester.view.resetDevicePixelRatio();
-        });
+    testWidgets('edit submit on a multi-passkey rule opens the signer picker '
+        'instead of submitting single-signer', (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
 
-        // A rule whose signers are BOTH passkeys: without a threshold policy
-        // it authorizes N-of-N, so an edit needs every signer — the picker
-        // must open even though no delegated or Ed25519 signer is present.
-        const verifier =
-            'CB26VN37RCVNTHJZDEPK6IRO2MMTS3Z2IEO5JD5BINY2OOJ5KKJG7NKY';
-        Uint8List passkeyKeyData(String credential) => Uint8List.fromList(
-            <int>[
-              ...List<int>.generate(65, (i) => i + 1),
-              ...utf8.encode(credential),
-            ]);
-        final rule = OZParsedContextRule(
-          id: 0,
-          contextType: const OZContextRuleTypeDefault(),
-          name: 'multisig',
-          signers: [
-            OZExternalSigner(verifier, passkeyKeyData('cred-a')),
-            OZExternalSigner(verifier, passkeyKeyData('cred-b')),
-          ],
-          signerIds: const [10, 11],
-          policies: const <String>[],
-          policyIds: const [],
-        );
-        final mgr = MockContextRuleFlowManager()..rules = [rule];
-        final flow = _makeFlow(manager: mgr);
-        await tester.pumpWidget(_wrap(flow, editRuleId: 0));
-        await tester.pumpAndSettle();
+      // A rule whose signers are BOTH passkeys: without a threshold policy
+      // it authorizes N-of-N, so an edit needs every signer: the picker
+      // must open even though no delegated or Ed25519 signer is present.
+      const verifier =
+          'CB26VN37RCVNTHJZDEPK6IRO2MMTS3Z2IEO5JD5BINY2OOJ5KKJG7NKY';
+      Uint8List passkeyKeyData(String credential) => Uint8List.fromList(<int>[
+        ...List<int>.generate(65, (i) => i + 1),
+        ...utf8.encode(credential),
+      ]);
+      final rule = OZParsedContextRule(
+        id: 0,
+        contextType: const OZContextRuleTypeDefault(),
+        name: 'multisig',
+        signers: [
+          OZExternalSigner(verifier, passkeyKeyData('cred-a')),
+          OZExternalSigner(verifier, passkeyKeyData('cred-b')),
+        ],
+        signerIds: const [10, 11],
+        policies: const <String>[],
+        policyIds: const [],
+      );
+      final mgr = MockContextRuleFlowManager()..rules = [rule];
+      final flow = _makeFlow(manager: mgr);
+      await tester.pumpWidget(_wrap(flow, editRuleId: 0));
+      await tester.pumpAndSettle();
 
-        await tester.enterText(
-          find.widgetWithText(TextField, 'Rule Name'),
-          'Renamed',
-        );
-        await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Rule Name'),
+        'Renamed',
+      );
+      await tester.pumpAndSettle();
 
-        await tester.ensureVisible(find.text('Apply Changes'));
-        await tester.tap(find.text('Apply Changes'));
-        // The sheet animates in and may contain indefinitely animating
-        // children, so fixed pumps are used instead of pumpAndSettle.
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 600));
+      await tester.ensureVisible(find.text('Apply Changes'));
+      await tester.tap(find.text('Apply Changes'));
+      // The sheet animates in and may contain indefinitely animating
+      // children, so fixed pumps are used instead of pumpAndSettle.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
 
-        // The signer picker sheet opens and nothing was submitted directly.
-        expect(find.text('Select Signers'), findsOneWidget);
-        expect(mgr.editCalls, isEmpty);
-      },
-    );
+      // The signer picker sheet opens and nothing was submitted directly.
+      expect(find.text('Select Signers'), findsOneWidget);
+      expect(mgr.editCalls, isEmpty);
+    });
 
     testWidgets(
       'edit gate uses the all-rules signer set: a one-signer rule opens the '
@@ -930,7 +933,7 @@ void main() {
 
 final class _ConnectedDemoStateNotifier extends DemoStateNotifier {
   _ConnectedDemoStateNotifier({required bool isConnected})
-      : _startConnected = isConnected;
+    : _startConnected = isConnected;
 
   final bool _startConnected;
 
@@ -939,7 +942,6 @@ final class _ConnectedDemoStateNotifier extends DemoStateNotifier {
     if (_startConnected) {
       return const WalletConnectionState(
         isConnected: true,
-        isDeployed: true,
         contractId: fixtureContractId,
         credentialId: fixtureCredentialId,
       );

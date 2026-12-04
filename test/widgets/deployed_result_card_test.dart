@@ -21,7 +21,6 @@ WalletCreationResult _fullResult() {
   return const WalletCreationResult(
     contractAddress: 'CABC1234567890123456789012345678901234567890123456789012',
     credentialId: 'dGVzdC1jcmVkZW50aWFsLWlkLWZpeHR1cmU',
-    isDeployed: true,
     xlmBalance: '10.5',
     demoTokenBalance: '1000.0',
     transactionHash: 'abc123txhash',
@@ -32,7 +31,6 @@ WalletCreationResult _minimalResult() {
   return const WalletCreationResult(
     contractAddress: 'CABC1234567890123456789012345678901234567890123456789012',
     credentialId: 'dGVzdC1jcmVkZW50aWFsLWlkLWZpeHR1cmU',
-    isDeployed: true,
   );
 }
 
@@ -54,36 +52,39 @@ void main() {
   setUp(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      SystemChannels.platform,
-      (call) async => null,
-    );
+          SystemChannels.platform,
+          (call) async => null,
+        );
   });
 
   group('DeployedResultCard — full result', () {
     testWidgets('renders title', (tester) async {
-      await tester.pumpWidget(_wrap(DeployedResultCard(
-        result: _fullResult(),
-        onGoToMainScreen: () {},
-      )));
+      await tester.pumpWidget(
+        _wrap(
+          DeployedResultCard(result: _fullResult(), onGoToMainScreen: () {}),
+        ),
+      );
 
       expect(find.text('Wallet Created Successfully'), findsOneWidget);
     });
 
     testWidgets('renders Credential ID label and value', (tester) async {
-      await tester.pumpWidget(_wrap(DeployedResultCard(
-        result: _fullResult(),
-        onGoToMainScreen: () {},
-      )));
+      await tester.pumpWidget(
+        _wrap(
+          DeployedResultCard(result: _fullResult(), onGoToMainScreen: () {}),
+        ),
+      );
 
       expect(find.text('Credential ID'), findsOneWidget);
       expect(find.text('dGVzdC1jcmVkZW50aWFsLWlkLWZpeHR1cmU'), findsOneWidget);
     });
 
     testWidgets('renders Contract Address label and value', (tester) async {
-      await tester.pumpWidget(_wrap(DeployedResultCard(
-        result: _fullResult(),
-        onGoToMainScreen: () {},
-      )));
+      await tester.pumpWidget(
+        _wrap(
+          DeployedResultCard(result: _fullResult(), onGoToMainScreen: () {}),
+        ),
+      );
 
       expect(find.text('Contract Address'), findsOneWidget);
       expect(
@@ -93,20 +94,22 @@ void main() {
     });
 
     testWidgets('renders Transaction Hash when present', (tester) async {
-      await tester.pumpWidget(_wrap(DeployedResultCard(
-        result: _fullResult(),
-        onGoToMainScreen: () {},
-      )));
+      await tester.pumpWidget(
+        _wrap(
+          DeployedResultCard(result: _fullResult(), onGoToMainScreen: () {}),
+        ),
+      );
 
       expect(find.text('Transaction Hash'), findsOneWidget);
       expect(find.text('abc123txhash'), findsOneWidget);
     });
 
     testWidgets('renders Balance section with XLM and DEMO', (tester) async {
-      await tester.pumpWidget(_wrap(DeployedResultCard(
-        result: _fullResult(),
-        onGoToMainScreen: () {},
-      )));
+      await tester.pumpWidget(
+        _wrap(
+          DeployedResultCard(result: _fullResult(), onGoToMainScreen: () {}),
+        ),
+      );
 
       expect(find.text('Balance'), findsOneWidget);
       expect(find.text('10.5 XLM'), findsOneWidget);
@@ -114,20 +117,25 @@ void main() {
     });
 
     testWidgets('renders Go to Main Screen button', (tester) async {
-      await tester.pumpWidget(_wrap(DeployedResultCard(
-        result: _fullResult(),
-        onGoToMainScreen: () {},
-      )));
+      await tester.pumpWidget(
+        _wrap(
+          DeployedResultCard(result: _fullResult(), onGoToMainScreen: () {}),
+        ),
+      );
 
       expect(find.text('Go to Main Screen'), findsOneWidget);
     });
 
     testWidgets('Go to Main Screen button fires callback', (tester) async {
       var tapped = false;
-      await tester.pumpWidget(_wrap(DeployedResultCard(
-        result: _fullResult(),
-        onGoToMainScreen: () => tapped = true,
-      )));
+      await tester.pumpWidget(
+        _wrap(
+          DeployedResultCard(
+            result: _fullResult(),
+            onGoToMainScreen: () => tapped = true,
+          ),
+        ),
+      );
 
       await tester.tap(find.text('Go to Main Screen'));
       await tester.pumpAndSettle();
@@ -138,28 +146,31 @@ void main() {
 
   group('DeployedResultCard — minimal result (no optional fields)', () {
     testWidgets('Transaction Hash row absent when null', (tester) async {
-      await tester.pumpWidget(_wrap(DeployedResultCard(
-        result: _minimalResult(),
-        onGoToMainScreen: () {},
-      )));
+      await tester.pumpWidget(
+        _wrap(
+          DeployedResultCard(result: _minimalResult(), onGoToMainScreen: () {}),
+        ),
+      );
 
       expect(find.text('Transaction Hash'), findsNothing);
     });
 
     testWidgets('DEMO balance absent when null', (tester) async {
-      await tester.pumpWidget(_wrap(DeployedResultCard(
-        result: _minimalResult(),
-        onGoToMainScreen: () {},
-      )));
+      await tester.pumpWidget(
+        _wrap(
+          DeployedResultCard(result: _minimalResult(), onGoToMainScreen: () {}),
+        ),
+      );
 
       expect(find.textContaining('DEMO'), findsNothing);
     });
 
     testWidgets('XLM balance absent when null', (tester) async {
-      await tester.pumpWidget(_wrap(DeployedResultCard(
-        result: _minimalResult(),
-        onGoToMainScreen: () {},
-      )));
+      await tester.pumpWidget(
+        _wrap(
+          DeployedResultCard(result: _minimalResult(), onGoToMainScreen: () {}),
+        ),
+      );
 
       expect(find.textContaining('XLM'), findsNothing);
     });

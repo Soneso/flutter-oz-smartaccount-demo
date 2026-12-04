@@ -13,11 +13,13 @@
 ///   amount) from the stored, base64-encoded `XdrSCVal` arguments that are
 ///   actually re-submitted, NOT from the server-supplied display-only `amount`.
 /// - [approveRequest] — step 4 + 5: rebuild the agent's EXACT call from the
-///   stored arguments and re-submit it under the user's Default rule
-///   (single-signer passkey path; `selectedSigners` empty), which routes
-///   through the relayer (gasless) when a relayer URL is configured on the kit.
-///   On a confirmed on-chain result, report the transaction hash back via
-///   `POST /requests/{id}/approve`.
+///   stored arguments and sign with the owner's passkey while the SDK selects
+///   the authorizing context rule (gasless via the relayer when configured).
+///   Within a signer-matching tier a specific rule wins over Default; a lone
+///   candidate is chosen regardless of signers. If rule selection fails
+///   (error 7003), this transaction is not submitted and the request stays
+///   pending. On a confirmed on-chain result, report the transaction hash back
+///   via `POST /requests/{id}/approve`.
 /// - [retryReport] — re-report a previously confirmed on-chain approval whose
 ///   report-back POST failed, WITHOUT re-submitting on-chain.
 /// - [rejectRequest] — decline the escalation via `POST /requests/{id}/reject`
@@ -40,7 +42,7 @@ import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart'
 import '../config/demo_config.dart' show demoTokenDecimals;
 import '../services/coordination_client.dart';
 import '../state/activity_log_state.dart';
-import '../util/error_utils.dart' show classifyError;
+import '../util/error_utils.dart' show classifyError, withReadableRuleErrors;
 import '../util/format_utils.dart'
     show formatBaseUnitsAsDecimal, truncateAddress;
 import 'approve_flow.dart' show ContractCallType;
@@ -225,11 +227,11 @@ final class ApprovalInboxFlow {
     required ContractCallType? Function() resolveContractCall,
     required String? Function() resolveConnectedAccount,
     int tokenDecimals = demoTokenDecimals,
-  })  : _coordination = coordination,
-        _activityLog = activityLog,
-        _resolveContractCall = resolveContractCall,
-        _resolveConnectedAccount = resolveConnectedAccount,
-        _tokenDecimals = tokenDecimals;
+  }) : _coordination = coordination,
+       _activityLog = activityLog,
+       _resolveContractCall = resolveContractCall,
+       _resolveConnectedAccount = resolveConnectedAccount,
+       _tokenDecimals = tokenDecimals;
 
   final CoordinationClient _coordination;
   final ActivityLogNotifier _activityLog;
@@ -265,36 +267,49 @@ final class ApprovalInboxFlow {
   // Reads
   // -------------------------------------------------------------------------
 
-  /// Loads the pending escalations for the connected smart account, newest
-  /// first.
+  /// Loads the pending escalations for the currently connected smart account,
+  /// newest first.
   ///
-  /// The coordination server filters only by status, so the listing is scoped
-  /// client-side to `request.smartAccount == ` the connected account. Returns
-  /// an empty list when no wallet is connected (there is no account to scope
-  /// to). Propagates [CoordinationException] so the screen can render an error
-  /// state when the server is unreachable.
-  Future<List<CoordinationRequest>> loadPending() async {
-    final pending = await _coordination.listPending();
-    return _scopeToConnectedAccount(pending);
+  /// Captures the connected account before awaiting the network call so an
+  /// account change while the fetch is in flight cannot tag an older response
+  /// with the newly connected account. Returns an empty list when no wallet is
+  /// connected. Propagates [CoordinationException] when the server is
+  /// unreachable.
+  Future<List<CoordinationRequest>> loadPending() {
+    return loadPendingForAccount(_resolveConnectedAccount());
   }
 
-  /// Returns the number of pending escalations for the connected account.
+  /// Loads the pending escalations scoped to [account], newest first.
   ///
-  /// Used by the bell badge on the main screen. Scoped to the connected
-  /// account exactly like [loadPending]; zero when no wallet is connected.
-  Future<int> pendingCount() async {
-    final pending = await _coordination.listPending();
-    return _scopeToConnectedAccount(pending).length;
-  }
-
-  List<CoordinationRequest> _scopeToConnectedAccount(
-    List<CoordinationRequest> all,
-  ) {
-    final account = _resolveConnectedAccount();
+  /// Returns an empty list immediately when [account] is null.
+  Future<List<CoordinationRequest>> loadPendingForAccount(
+    String? account,
+  ) async {
     if (account == null) return const <CoordinationRequest>[];
-    return all
-        .where((r) => r.smartAccount == account)
-        .toList(growable: false);
+    final pending = await _coordination.listPending();
+    return _scopeToAccount(pending, account);
+  }
+
+  /// Returns the number of pending escalations for the currently connected
+  /// account, capturing the account before awaiting the network call.
+  Future<int> pendingCount() {
+    return pendingCountForAccount(_resolveConnectedAccount());
+  }
+
+  /// Returns the number of pending escalations scoped to [account].
+  ///
+  /// Returns zero immediately when [account] is null.
+  Future<int> pendingCountForAccount(String? account) async {
+    if (account == null) return 0;
+    final pending = await _coordination.listPending();
+    return _scopeToAccount(pending, account).length;
+  }
+
+  List<CoordinationRequest> _scopeToAccount(
+    List<CoordinationRequest> all,
+    String account,
+  ) {
+    return all.where((r) => r.smartAccount == account).toList(growable: false);
   }
 
   // -------------------------------------------------------------------------
@@ -371,7 +386,10 @@ final class ApprovalInboxFlow {
       recipient: recipient,
       recipientLabel: recipientLabel,
       amountBaseUnits: amountBaseUnits,
-      amount: formatBaseUnitsAsDecimal(amountBaseUnits, decimals: _tokenDecimals),
+      amount: formatBaseUnitsAsDecimal(
+        amountBaseUnits,
+        decimals: _tokenDecimals,
+      ),
     );
   }
 
@@ -405,7 +423,7 @@ final class ApprovalInboxFlow {
       // If this request already confirmed on-chain, never re-submit: route to
       // the idempotent report-back path instead.
       if (_confirmedHashes.containsKey(request.id)) {
-        return retryReport(request);
+        return await retryReport(request);
       }
 
       final contractCall = _resolveContractCall();
@@ -465,10 +483,12 @@ final class ApprovalInboxFlow {
 
       final OZTransactionResult result;
       try {
-        result = await contractCall.contractCall(
-          target: request.target,
-          targetFn: request.targetFn,
-          targetArgs: targetArgs,
+        result = await withReadableRuleErrors(
+          () => contractCall.contractCall(
+            target: request.target,
+            targetFn: request.targetFn,
+            targetArgs: targetArgs,
+          ),
         );
       } on WebAuthnCancelled {
         _activityLog.info('Passkey authentication cancelled');
@@ -477,8 +497,8 @@ final class ApprovalInboxFlow {
           error: 'Passkey authentication cancelled',
         );
       } catch (e) {
-        final classified = classifyError(e, context: 'Approval failed');
-        _activityLog.error(classified.message);
+        final classified = classifyError(e);
+        _activityLog.error('Approval failed: ${classified.message}');
         return ApprovalResult(success: false, error: classified.message);
       }
 
@@ -492,8 +512,9 @@ final class ApprovalInboxFlow {
       // The transaction confirmed on-chain. From here on this request must
       // NEVER be re-submitted, even when the hash is empty or the report-back
       // fails. Record it before attempting the report.
-      _confirmedHashes[request.id] =
-          hash.isEmpty ? _confirmedNoHashSentinel : hash;
+      _confirmedHashes[request.id] = hash.isEmpty
+          ? _confirmedNoHashSentinel
+          : hash;
 
       if (hash.isEmpty) {
         // A confirmed tx with no hash cannot be reported (the server requires a
@@ -511,7 +532,7 @@ final class ApprovalInboxFlow {
       }
 
       // Step 5: report the confirmed hash back so the agent learns the outcome.
-      return _reportApproval(request.id, hash);
+      return await _reportApproval(request.id, hash);
     } finally {
       _isApproving = false;
     }
@@ -557,14 +578,17 @@ final class ApprovalInboxFlow {
         error: message,
       );
     } catch (e) {
-      final classified =
-          classifyError(e, context: 'Reporting the approval failed');
+      final classified = classifyError(
+        e,
+        context: 'Reporting the approval failed',
+      );
       _activityLog.error(classified.message);
       return ApprovalResult(
         success: false,
         hash: recordedHash,
         confirmedOnChain: true,
-        error: '${classified.message} '
+        error:
+            '${classified.message} '
             '(transaction confirmed on-chain: $recordedHash)',
       );
     }
@@ -582,14 +606,17 @@ final class ApprovalInboxFlow {
     try {
       await _coordination.approve(id, resultHash: hash);
     } catch (e) {
-      final classified =
-          classifyError(e, context: 'Reporting the approval failed');
+      final classified = classifyError(
+        e,
+        context: 'Reporting the approval failed',
+      );
       _activityLog.error(classified.message);
       return ApprovalResult(
         success: false,
         hash: hash,
         confirmedOnChain: true,
-        error: '${classified.message} '
+        error:
+            '${classified.message} '
             '(transaction confirmed on-chain: $hash)',
       );
     }
@@ -627,8 +654,7 @@ final class ApprovalInboxFlow {
     String? note,
   }) async {
     final trimmed = note?.trim();
-    final effectiveNote =
-        (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    final effectiveNote = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
     try {
       await _coordination.reject(request.id, note: effectiveNote);
       _activityLog.info(
@@ -692,10 +718,12 @@ final class ApprovalInboxFlow {
   List<DecodedArgument> _summariseArgs(List<XdrSCVal> args) {
     final out = <DecodedArgument>[];
     for (var i = 0; i < args.length; i++) {
-      out.add(DecodedArgument(
-        label: 'Arg $i (${_scValTypeName(args[i].discriminant)})',
-        value: _describeScVal(args[i]),
-      ));
+      out.add(
+        DecodedArgument(
+          label: 'Arg $i (${_scValTypeName(args[i].discriminant)})',
+          value: _describeScVal(args[i]),
+        ),
+      );
     }
     return out;
   }

@@ -63,10 +63,7 @@ void main() {
       await tester.pump();
 
       expect(find.text('Delegate to Agent'), findsAtLeast(1));
-      expect(
-        find.textContaining('No wallet connected'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('No wallet connected'), findsOneWidget);
     });
   });
 
@@ -78,8 +75,10 @@ void main() {
       await tester.pumpWidget(_wrap(_makeFlow(manager)));
       await tester.pump();
 
-      expect(find.widgetWithText(TextField, 'Agent Ed25519 Public Key (hex)'),
-          findsOneWidget);
+      expect(
+        find.widgetWithText(TextField, 'Agent Ed25519 Public Key (hex)'),
+        findsOneWidget,
+      );
       // Token Contract is a dropdown (mirrors the context-rule contract
       // selector) defaulting to the demo token, not a free-text field.
       expect(find.byType(DropdownButtonFormField<String>), findsOneWidget);
@@ -104,19 +103,18 @@ void main() {
       );
       await tester.pump();
 
-      expect(
-        find.textContaining('Must be 64 hex characters'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('Must be 64 hex characters'), findsOneWidget);
     });
 
-    testWidgets('successful delegation shows the confirmation card',
-        (tester) async {
+    testWidgets('successful delegation shows the confirmation card', (
+      tester,
+    ) async {
       _useTallSurface(tester);
       final manager = MockContextRuleFlowManager()
         ..addResult = successResult(hash: 'delegationhash');
-      final agentKey =
-          Util.bytesToHex(Uint8List.fromList(KeyPair.random().publicKey));
+      final agentKey = Util.bytesToHex(
+        Uint8List.fromList(KeyPair.random().publicKey),
+      );
 
       await tester.pumpWidget(_wrap(_makeFlow(manager)));
       await tester.pump();
@@ -146,10 +144,7 @@ void main() {
       // The result card exposes the scoped token contract with a copy
       // affordance so it can be passed to the reference agent.
       expect(find.text('Token Contract'), findsOneWidget);
-      expect(
-        find.byTooltip('Copy token contract address'),
-        findsOneWidget,
-      );
+      expect(find.byTooltip('Copy token contract address'), findsOneWidget);
     });
   });
 }
@@ -158,7 +153,7 @@ void main() {
 /// form branch without a real wallet connection.
 final class _ConnectedDemoStateNotifier extends DemoStateNotifier {
   _ConnectedDemoStateNotifier({required bool isConnected})
-      : _startConnected = isConnected;
+    : _startConnected = isConnected;
 
   final bool _startConnected;
 
@@ -167,7 +162,6 @@ final class _ConnectedDemoStateNotifier extends DemoStateNotifier {
     if (_startConnected) {
       return const WalletConnectionState(
         isConnected: true,
-        isDeployed: true,
         contractId: fixtureContractId,
         credentialId: fixtureCredentialId,
       );

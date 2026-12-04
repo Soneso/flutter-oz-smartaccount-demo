@@ -3,10 +3,11 @@
 /// Verifies:
 /// - Not Connected: shows "No wallet connected", Create/Connect CTAs; no
 ///   balance, no nav grid, no Disconnect.
-/// - Connected + Not Deployed: shows [WalletStatusCard] (with "Wallet Not
-///   Deployed" warning); no deployed nav grid.
-/// - Connected + Deployed: shows [WalletStatusCard] with nav grid.
+/// - Connected: shows [WalletStatusCard] with balances, nav grid, and
+///   Disconnect; never renders "Wallet Not Deployed" or "Deploy Now".
 /// - AppBar title is "Stellar Smart Account Demo" with "Testnet" subtitle.
+/// - Inbox bell badge wiring refreshes on connect, resets on disconnect, and
+///   picks up late arrivals via the periodic refresh.
 library;
 
 import 'package:flutter/material.dart';
@@ -30,10 +31,7 @@ import '../flows/approval_inbox_test_support.dart';
 /// A [MainScreenFlow] subclass that makes all SDK operations no-ops so widget
 /// tests can render [MainScreen] without a live kit or network connection.
 class _NoOpMainScreenFlow extends MainScreenFlow {
-  _NoOpMainScreenFlow({
-    required super.demoState,
-    required super.activityLog,
-  });
+  _NoOpMainScreenFlow({required super.demoState, required super.activityLog});
 
   @override
   Future<void> initializeKit() async {}
@@ -43,15 +41,14 @@ class _NoOpMainScreenFlow extends MainScreenFlow {
 
   @override
   Future<void> disconnect() async {}
-
-  @override
-  Future<void> deployPendingAndProvision({required String credentialId}) async {}
 }
 
 Widget _wrap(WalletConnectionState initialState) {
   final container = ProviderContainer(
     overrides: [
-      demoStateProvider.overrideWith(() => _FixedDemoStateNotifier(initialState)),
+      demoStateProvider.overrideWith(
+        () => _FixedDemoStateNotifier(initialState),
+      ),
       activityLogProvider.overrideWith(ActivityLogNotifier.new),
       mainScreenFlowProvider.overrideWithValue(
         _NoOpMainScreenFlow(
@@ -59,17 +56,16 @@ Widget _wrap(WalletConnectionState initialState) {
           activityLog: ActivityLogNotifier(),
         ),
       ),
+      coordinationClientProvider.overrideWithValue(FakeCoordinationClient()),
     ],
   );
+  addTearDown(container.dispose);
 
   // A minimal GoRouter so context.go calls do not throw.
   final router = GoRouter(
     initialLocation: '/',
     routes: [
-      GoRoute(
-        path: '/',
-        builder: (context, state) => const MainScreen(),
-      ),
+      GoRoute(path: '/', builder: (context, state) => const MainScreen()),
       GoRoute(
         path: '/wallet-creation',
         builder: (context, state) =>
@@ -122,19 +118,12 @@ class _FixedDemoStateNotifier extends DemoStateNotifier {
 
 const _disconnected = WalletConnectionState.disconnected();
 
-WalletConnectionState _connectedDeployed() => const WalletConnectionState(
+WalletConnectionState _connected({String? xlmBalance = '10.0'}) =>
+    WalletConnectionState(
       isConnected: true,
-      isDeployed: true,
       contractId: 'CDUMMYCONTRACT000000000000000000000000000000000000000000',
       credentialId: 'cred123',
-      xlmBalance: '10.0',
-    );
-
-WalletConnectionState _connectedNotDeployed() => const WalletConnectionState(
-      isConnected: true,
-      isDeployed: false,
-      contractId: 'CDUMMYCONTRACT000000000000000000000000000000000000000000',
-      credentialId: 'cred123',
+      xlmBalance: xlmBalance,
     );
 
 // ---------------------------------------------------------------------------
@@ -175,14 +164,17 @@ void main() {
       expect(find.text('Connect Wallet'), findsOneWidget);
     });
 
-    testWidgets('does not show "Disconnect" when not connected', (tester) async {
+    testWidgets('does not show "Disconnect" when not connected', (
+      tester,
+    ) async {
       await tester.pumpWidget(_wrap(_disconnected));
       await tester.pump();
       expect(find.text('Disconnect'), findsNothing);
     });
 
-    testWidgets('does not show "Wallet Status" when not connected',
-        (tester) async {
+    testWidgets('does not show "Wallet Status" when not connected', (
+      tester,
+    ) async {
       await tester.pumpWidget(_wrap(_disconnected));
       await tester.pump();
       expect(find.text('Wallet Status'), findsNothing);
@@ -198,15 +190,17 @@ void main() {
     });
   });
 
-  group('MainScreen — Connected + Deployed branch', () {
-    testWidgets('shows "Wallet Status" card', (tester) async {
-      await tester.pumpWidget(_wrap(_connectedDeployed()));
+  group('MainScreen: Connected branch', () {
+    testWidgets('shows "Wallet Status" card and balances', (tester) async {
+      await tester.pumpWidget(_wrap(_connected()));
       await tester.pump();
       expect(find.text('Wallet Status'), findsOneWidget);
+      expect(find.text('Balance:'), findsOneWidget);
+      expect(find.text('10.0 XLM'), findsOneWidget);
     });
 
     testWidgets('shows navigation grid with four actions', (tester) async {
-      await tester.pumpWidget(_wrap(_connectedDeployed()));
+      await tester.pumpWidget(_wrap(_connected()));
       await tester.pump();
       expect(find.text('Context Rules'), findsOneWidget);
       expect(find.text('Transfer'), findsOneWidget);
@@ -215,72 +209,44 @@ void main() {
     });
 
     testWidgets('shows "Disconnect" button', (tester) async {
-      await tester.pumpWidget(_wrap(_connectedDeployed()));
+      await tester.pumpWidget(_wrap(_connected()));
       await tester.pump();
       expect(find.text('Disconnect'), findsOneWidget);
     });
 
-    testWidgets('does not show "No wallet connected" when connected',
-        (tester) async {
-      await tester.pumpWidget(_wrap(_connectedDeployed()));
+    testWidgets('does not show "No wallet connected" when connected', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_wrap(_connected()));
       await tester.pump();
       expect(find.text('No wallet connected'), findsNothing);
     });
 
-    testWidgets('does not show "Create Wallet" CTA in deployed state',
-        (tester) async {
-      await tester.pumpWidget(_wrap(_connectedDeployed()));
+    testWidgets('does not show "Connect Wallet" CTA when connected', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_wrap(_connected()));
       await tester.pump();
-      // "Create Wallet" text still appears as the nav card title "Create Wallet"
-      // if the old code left it in the grid — ensure the old CTAs are absent.
-      // The nav grid should NOT have Create/Connect cards.
-      // We check that "Connect Wallet" CTA button is absent.
       expect(find.text('Connect Wallet'), findsNothing);
     });
 
-    testWidgets('undeployed warning is absent when deployed', (tester) async {
-      await tester.pumpWidget(_wrap(_connectedDeployed()));
-      await tester.pump();
-      expect(find.text('Wallet Not Deployed'), findsNothing);
-    });
-  });
-
-  group('MainScreen — Connected + Not Deployed branch', () {
-    testWidgets('shows "Wallet Status" card', (tester) async {
-      await tester.pumpWidget(_wrap(_connectedNotDeployed()));
-      await tester.pump();
-      expect(find.text('Wallet Status'), findsOneWidget);
-    });
-
-    testWidgets('shows "Wallet Not Deployed" warning', (tester) async {
-      await tester.pumpWidget(_wrap(_connectedNotDeployed()));
-      await tester.pump();
-      expect(find.text('Wallet Not Deployed'), findsOneWidget);
-    });
-
-    testWidgets('shows "Deploy Now" button', (tester) async {
-      await tester.pumpWidget(_wrap(_connectedNotDeployed()));
-      await tester.pump();
-      expect(find.text('Deploy Now'), findsOneWidget);
-    });
-
-    testWidgets('does not show nav grid when not deployed', (tester) async {
-      await tester.pumpWidget(_wrap(_connectedNotDeployed()));
-      await tester.pump();
-      expect(find.text('Context Rules'), findsNothing);
-    });
-
-    testWidgets('shows "Disconnect" button even when not deployed',
-        (tester) async {
-      await tester.pumpWidget(_wrap(_connectedNotDeployed()));
-      await tester.pump();
-      expect(find.text('Disconnect'), findsOneWidget);
-    });
+    testWidgets(
+      'never shows "Wallet Not Deployed" or "Deploy Now" on dashboard',
+      (tester) async {
+        await tester.pumpWidget(_wrap(_connected(xlmBalance: null)));
+        await tester.pump();
+        expect(find.text('Wallet Not Deployed'), findsNothing);
+        expect(find.text('Deploy Now'), findsNothing);
+        expect(find.textContaining('not been deployed'), findsNothing);
+        expect(find.text('Balance:'), findsOneWidget);
+        expect(find.text('Context Rules'), findsOneWidget);
+        expect(find.text('Disconnect'), findsOneWidget);
+      },
+    );
   });
 
   group('MainScreen — inbox bell badge wiring', () {
-    testWidgets(
-        'refreshes the account-scoped count on connect and resets it on '
+    testWidgets('refreshes the account-scoped count on connect and resets it on '
         'disconnect', (tester) async {
       // buildRequest defaults to smartAccount == fixtureSmartAccount.
       final fake = FakeCoordinationClient(
@@ -325,79 +291,77 @@ void main() {
       // Disconnected: nothing to scope to, no badge.
       expect(container.read(pendingRequestCountProvider), 0);
 
-      // Connect: the contractId listener refreshes the account-scoped count.
-      container.read(demoStateProvider.notifier).setConnected(
-            contractId: fixtureSmartAccount,
-            credentialId: 'cred',
-            isDeployed: true,
-          );
+      // Connect: the connectionScope listener refreshes the account-scoped count.
+      container
+          .read(demoStateProvider.notifier)
+          .applyConnection(fixtureSmartAccount, 'cred');
       await tester.pumpAndSettle();
       expect(container.read(pendingRequestCountProvider), 2);
 
       // Disconnect: the listener resets the badge.
-      container.read(demoStateProvider.notifier).setDisconnected();
+      container.read(demoStateProvider.notifier).applyConnection(null, null);
       await tester.pumpAndSettle();
       expect(container.read(pendingRequestCountProvider), 0);
     });
 
     testWidgets(
-        'lights the badge for an escalation that arrives while the main screen '
-        'is open, via the periodic refresh', (tester) async {
-      // Starts empty: the escalation arrives only after the screen is built and
-      // connected, so neither the first load nor the connect listener sees it.
-      final fake = FakeCoordinationClient();
-      final container = ProviderContainer(
-        overrides: [
-          demoStateProvider.overrideWith(DemoStateNotifier.new),
-          activityLogProvider.overrideWith(ActivityLogNotifier.new),
-          mainScreenFlowProvider.overrideWithValue(
-            _NoOpMainScreenFlow(
-              demoState: DemoStateNotifier(),
-              activityLog: ActivityLogNotifier(),
+      'lights the badge for an escalation that arrives while the main screen '
+      'is open, via the periodic refresh',
+      (tester) async {
+        // Starts empty: the escalation arrives only after the screen is built and
+        // connected, so neither the first load nor the connect listener sees it.
+        final fake = FakeCoordinationClient();
+        final container = ProviderContainer(
+          overrides: [
+            demoStateProvider.overrideWith(DemoStateNotifier.new),
+            activityLogProvider.overrideWith(ActivityLogNotifier.new),
+            mainScreenFlowProvider.overrideWithValue(
+              _NoOpMainScreenFlow(
+                demoState: DemoStateNotifier(),
+                activityLog: ActivityLogNotifier(),
+              ),
+            ),
+            coordinationClientProvider.overrideWithValue(fake),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final router = GoRouter(
+          initialLocation: '/',
+          routes: [
+            GoRoute(path: '/', builder: (context, state) => const MainScreen()),
+          ],
+        );
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp.router(
+              theme: ThemeData.light(useMaterial3: true),
+              routerConfig: router,
             ),
           ),
-          coordinationClientProvider.overrideWithValue(fake),
-        ],
-      );
-      addTearDown(container.dispose);
+        );
+        await tester.pumpAndSettle();
 
-      final router = GoRouter(
-        initialLocation: '/',
-        routes: [
-          GoRoute(path: '/', builder: (context, state) => const MainScreen()),
-        ],
-      );
+        container
+            .read(demoStateProvider.notifier)
+            .applyConnection(fixtureSmartAccount, 'cred');
+        await tester.pumpAndSettle();
+        expect(container.read(pendingRequestCountProvider), 0);
 
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: MaterialApp.router(
-            theme: ThemeData.light(useMaterial3: true),
-            routerConfig: router,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        // The agent escalates while the user is sitting on the main screen. No
+        // connect/disconnect, no inbox action, no pull-to-refresh occurs.
+        fake.pending = [buildRequest(id: 'late')];
+        await tester.pump();
+        expect(container.read(pendingRequestCountProvider), 0);
 
-      container.read(demoStateProvider.notifier).setConnected(
-            contractId: fixtureSmartAccount,
-            credentialId: 'cred',
-            isDeployed: true,
-          );
-      await tester.pumpAndSettle();
-      expect(container.read(pendingRequestCountProvider), 0);
-
-      // The agent escalates while the user is sitting on the main screen. No
-      // connect/disconnect, no inbox action, no pull-to-refresh occurs.
-      fake.pending = [buildRequest(id: 'late')];
-      await tester.pump();
-      expect(container.read(pendingRequestCountProvider), 0);
-
-      // The periodic refresh picks it up without any user action and lights the
-      // badge. (The widget's timer is cancelled when the tree is disposed.)
-      await tester.pump(const Duration(seconds: 6));
-      await tester.pump();
-      expect(container.read(pendingRequestCountProvider), 1);
-    });
+        // The periodic refresh picks it up without any user action and lights the
+        // badge. (The widget's timer is cancelled when the tree is disposed.)
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pump();
+        expect(container.read(pendingRequestCountProvider), 1);
+      },
+    );
   });
 }

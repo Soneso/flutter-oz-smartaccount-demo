@@ -1,9 +1,12 @@
-/// Card displayed after a passkey is registered but the contract was not
-/// deployed (autoSubmit was false).
+/// Card displayed after a wallet creation that either left deployment pending
+/// (`autoSubmit` was false) or confirmed deployment before a later step failed
+/// (`laterStepError != null`).
 library;
 
 import 'package:flutter/material.dart';
 
+import '../flows/connection_lifecycle.dart' show DeployAndProvisionResult;
+import '../flows/context_rule_builder_types.dart' show WebAuthnCancelled;
 import '../flows/wallet_creation_flow.dart';
 import '../theme/spacing.dart';
 import '../util/error_utils.dart';
@@ -16,21 +19,26 @@ import 'result_field.dart';
 // UndeployedResultCard
 // ---------------------------------------------------------------------------
 
-/// Displays the outcome of a wallet creation where the passkey was registered
-/// but the smart account contract was not deployed yet.
+/// Displays the outcome of a wallet creation that is either pending on-chain
+/// deployment or confirmed on-chain with a later failure.
 ///
-/// Fields shown:
-/// - Credential ID
-/// - Contract Address (derived)
+/// Pending outcome (`result.laterStepError == null`):
+/// - Header: "Passkey Registered", contract label: "Contract Address (derived)"
+/// - Pending banner + "Deploy Now" button (retains real retry after an
+///   unconfirmed failure or cancellation; fixed "Deploying contract..." text
+///   while deploying; disables "Go to Main Screen" during deploy).
+/// - On ordinary success (`deployResult.success`), notifies [onDeploySucceeded]
+///   so the parent swaps to [DeployedResultCard] using the deployment result's
+///   balances.
+/// - On confirmed deployment with a later failure
+///   (`!deployResult.success && deployResult.deploymentConfirmed`), transitions
+///   to the confirmed-failure presentation and notifies
+///   [onDeploymentConfirmedError].
 ///
-/// Warning banner explaining the pending state. A "Deploy Now" button lets the
-/// user deploy immediately from this card without navigating away. On success
-/// the parent is notified via [onDeploySucceeded] so it can swap to
-/// [DeployedResultCard]. On failure an inline error is shown and the Deploy Now
-/// button is disabled to prevent a double-submit against a partially-deployed
-/// credential.
-///
-/// Footer: "Go to Main Screen" button.
+/// Confirmed-failure outcome (`result.laterStepError != null`):
+/// - Header: "Deployment Confirmed", contract label: "Contract Address"
+/// - Displays the verbatim `laterStepError` message in place of the pending
+///   banner and omits "Deploy Now" and redeployment guidance.
 class UndeployedResultCard extends StatefulWidget {
   /// Creates an [UndeployedResultCard].
   const UndeployedResultCard({
@@ -38,30 +46,32 @@ class UndeployedResultCard extends StatefulWidget {
     required this.onDeployNow,
     required this.onGoToMainScreen,
     this.onDeploySucceeded,
+    this.onDeploymentConfirmedError,
     super.key,
   });
 
-  /// The creation result (isDeployed == false).
+  /// The creation result (pending or confirmed with [WalletCreationResult.laterStepError]).
   final WalletCreationResult result;
 
   /// Called when the user taps "Deploy Now".
   ///
-  /// The caller closes over the credential ID and calls
-  /// [MainScreenFlow.deployPendingAndProvision]. On success the parent widget
-  /// should rebuild showing [DeployedResultCard]. Any error thrown is caught
-  /// by this card and displayed inline.
-  final Future<void> Function() onDeployNow;
+  /// Receives an `onProgress` callback and returns the explicit
+  /// [DeployAndProvisionResult] from [MainScreenFlow.deployPendingAndProvision].
+  final Future<DeployAndProvisionResult> Function(
+    void Function(String progress) onProgress,
+  )
+  onDeployNow;
 
   /// Called when the user taps "Go to Main Screen".
   final VoidCallback onGoToMainScreen;
 
-  /// Called after [onDeployNow] completes without error.
-  ///
-  /// The parent screen uses this callback to reconstruct an updated
-  /// [WalletCreationResult] with [isDeployed] set to true and then calls
-  /// [setState] to swap this card for [DeployedResultCard]. The card itself
-  /// stays presentation-focused and does not read [DemoState] directly.
-  final VoidCallback? onDeploySucceeded;
+  /// Called only when [onDeployNow] completes with `success == true`.
+  final void Function(DeployAndProvisionResult deployResult)? onDeploySucceeded;
+
+  /// Called when [onDeployNow] completes with `success == false` and
+  /// `deploymentConfirmed == true`, passing the verbatim confirmed-deployment
+  /// failure message.
+  final void Function(String laterStepError)? onDeploymentConfirmedError;
 
   @override
   State<UndeployedResultCard> createState() => _UndeployedResultCardState();
@@ -70,15 +80,37 @@ class UndeployedResultCard extends StatefulWidget {
 class _UndeployedResultCardState extends State<UndeployedResultCard> {
   bool _isDeploying = false;
   String? _deployError;
+  String? _confirmedLaterStepError;
+
+  String? get _effectiveLaterStepError =>
+      widget.result.laterStepError ?? _confirmedLaterStepError;
 
   Future<void> _handleDeployNow() async {
+    if (_isDeploying || _effectiveLaterStepError != null) return;
     setState(() {
       _isDeploying = true;
       _deployError = null;
     });
     try {
-      await widget.onDeployNow();
-      widget.onDeploySucceeded?.call();
+      final deployResult = await widget.onDeployNow((_) {});
+      if (!mounted) return;
+      if (deployResult.success) {
+        widget.onDeploySucceeded?.call(deployResult);
+      } else if (deployResult.deploymentConfirmed) {
+        final message =
+            deployResult.error ?? 'Deployment confirmed. A later step failed.';
+        setState(() {
+          _confirmedLaterStepError = message;
+          _deployError = null;
+        });
+        widget.onDeploymentConfirmedError?.call(message);
+      } else {
+        setState(() {
+          _deployError = deployResult.error ?? 'Deployment failed.';
+        });
+      }
+    } on WebAuthnCancelled {
+      // Cancellation: no error shown, no success callback, retain real retry.
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -96,7 +128,20 @@ class _UndeployedResultCardState extends State<UndeployedResultCard> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final deployFailed = _deployError != null;
+    final laterStepError = _effectiveLaterStepError;
+    final isConfirmedFailure = laterStepError != null;
+    final deployFailed = !isConfirmedFailure && _deployError != null;
+
+    final headerText = isConfirmedFailure
+        ? 'Deployment Confirmed'
+        : 'Passkey Registered';
+    final contractLabel = isConfirmedFailure
+        ? 'Contract Address'
+        : 'Contract Address (derived)';
+    final bannerText =
+        laterStepError ??
+        'The wallet contract has not been deployed to the network yet. '
+            'Deploy it now or later from the Connect Wallet screen.';
 
     return Card(
       elevation: 0,
@@ -111,9 +156,9 @@ class _UndeployedResultCardState extends State<UndeployedResultCard> {
           children: [
             Semantics(
               header: true,
-              label: 'Passkey Registered',
+              label: headerText,
               child: Text(
-                'Passkey Registered',
+                headerText,
                 style: textTheme.titleSmall?.copyWith(
                   fontWeight: FontWeight.w700,
                   color: colorScheme.onSurface,
@@ -128,11 +173,11 @@ class _UndeployedResultCardState extends State<UndeployedResultCard> {
             ),
             const SizedBox(height: 8),
             ResultField(
-              label: 'Contract Address (derived)',
+              label: contractLabel,
               value: widget.result.contractAddress,
             ),
             const SizedBox(height: 12),
-            // Warning banner
+            // Pending or confirmed-later-failure banner
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
@@ -154,9 +199,7 @@ class _UndeployedResultCardState extends State<UndeployedResultCard> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'The wallet contract has not been deployed to the '
-                      'network yet. Deploy it now or later from the '
-                      'Connect Wallet screen.',
+                      bannerText,
                       style: textTheme.bodySmall?.copyWith(
                         color: colorScheme.onWarningContainer,
                       ),
@@ -165,79 +208,79 @@ class _UndeployedResultCardState extends State<UndeployedResultCard> {
                 ],
               ),
             ),
-            const SizedBox(height: 16),
-            // Deploy Now is disabled after a failure to prevent double-submit.
-            Opacity(
-              opacity: deployFailed ? 0.5 : 1.0,
-              child: LoadingButton(
+            if (!isConfirmedFailure) ...[
+              const SizedBox(height: 16),
+              LoadingButton(
                 label: 'Deploy Now',
                 loadingLabel: 'Deploying...',
-                action: deployFailed ? () async {} : _handleDeployNow,
+                enabled: !_isDeploying,
+                isLoading: _isDeploying,
+                action: _handleDeployNow,
               ),
-            ),
-            Semantics(
-              liveRegion: true,
-              label: 'Deploying contract',
-              enabled: _isDeploying,
-              child: _isDeploying
-                  ? Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Center(
-                        child: Text(
-                          'Deploying contract...',
-                          style: textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onSurface.withAlpha(160),
-                          ),
-                        ),
-                      ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-            Semantics(
-              liveRegion: true,
-              label: deployFailed
-                  ? 'Deploy failed: ${_deployError ?? ''}'
-                  : 'Deploy error',
-              enabled: deployFailed,
-              child: deployFailed
-                  ? Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SizedBox(height: 8),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: colorScheme.errorContainer.withAlpha(180),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
-                              color: colorScheme.error.withAlpha(120),
-                            ),
-                          ),
+              Semantics(
+                liveRegion: true,
+                label: 'Deploying contract',
+                enabled: _isDeploying,
+                child: _isDeploying
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Center(
                           child: Text(
-                            _deployError!,
+                            'Deploying contract...',
                             style: textTheme.bodySmall?.copyWith(
-                              color: colorScheme.onErrorContainer,
+                              color: colorScheme.onSurface.withAlpha(160),
                             ),
-                            maxLines: 5,
-                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'Retry from the Connect Wallet screen.',
-                          style: textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              Semantics(
+                liveRegion: true,
+                label: deployFailed ? (_deployError ?? '') : 'Deploy error',
+                enabled: deployFailed,
+                child: deployFailed
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const SizedBox(height: 8),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: colorScheme.errorContainer.withAlpha(180),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: colorScheme.error.withAlpha(120),
+                              ),
+                            ),
+                            child: Text(
+                              _deployError!,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: colorScheme.onErrorContainer,
+                              ),
+                              maxLines: 5,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                        ),
-                      ],
-                    )
-                  : const SizedBox.shrink(),
-            ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Try Deploy Now again or retry from Connect '
+                            'Wallet -> Pending Deployments.',
+                            style: textTheme.bodySmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
             const SizedBox(height: 16),
             LoadingButton(
               label: 'Go to Main Screen',
               style: LoadingButtonStyle.outlined,
+              enabled: !_isDeploying,
               action: () async => widget.onGoToMainScreen(),
             ),
           ],

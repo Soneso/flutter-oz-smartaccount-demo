@@ -172,7 +172,6 @@ final class ApproveFixtures {
     MockBuilderEnvironment? environment,
     String? contractId,
     bool isConnected = true,
-    bool isDeployed = true,
     String? demoTokenContractId,
   }) {
     final container = ProviderContainer();
@@ -181,10 +180,9 @@ final class ApproveFixtures {
     final activityLog = container.read(activityLogProvider.notifier);
 
     if (isConnected) {
-      demoState.setConnected(
-        contractId: contractId ?? defaultContractId,
-        credentialId: defaultCredentialId,
-        isDeployed: isDeployed,
+      demoState.applyConnection(
+        contractId ?? defaultContractId,
+        defaultCredentialId,
       );
       if (demoTokenContractId != null) {
         demoState.updateDemoTokenContract(demoTokenContractId);

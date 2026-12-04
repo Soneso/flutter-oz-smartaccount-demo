@@ -19,10 +19,14 @@
 /// - [initializeKit] — sets [DemoStateNotifier.bootstrapError] on failure;
 ///   logs to the activity log; never throws to the caller (the screen
 ///   observes [bootstrapError] via the provider).
-/// - [refreshBalances] — catches all errors and logs them; never throws;
-///   stale balance labels remain visible while the error is shown in the log.
-/// - [disconnect] — best-effort; errors during SDK teardown are logged but
-///   the demo state is always cleared regardless so the user is never stuck.
+/// - [refreshBalances]: cancellation ([WebAuthnCancelled]) propagates while
+///   other refresh errors are caught and logged; stale balance labels remain
+///   visible while the error is shown in the log.
+/// - [disconnect]: calls SDK disconnect under the shared connection lock and
+///   reconciles [DemoStateNotifier] with the kit's actual connection state.
+///   Logs "Wallet disconnected." only after a normal completion whose
+///   reconciled state is disconnected; a failed teardown preserves any
+///   surviving kit connection.
 library;
 
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
@@ -36,6 +40,72 @@ import '../util/sac_balance_fetcher.dart';
 import '../wallet/demo_ed25519_adapter.dart';
 import '../wallet/external_signer_manager_adapter.dart';
 import '../wallet/wallet_operations_adapter.dart';
+import 'connection_lifecycle.dart';
+
+export 'connection_lifecycle.dart' show DeployAndProvisionResult;
+
+/// Function signature for fetching a SAC token balance in stroops.
+typedef BalanceFetcher =
+    Future<BigInt> Function({
+      required String contract,
+      required String account,
+      required String rpcUrl,
+    });
+
+/// Function signature for deploying a pending credential via the SDK.
+typedef DeployPendingCall =
+    Future<OZDeployPendingResult> Function({
+      required String credentialId,
+      required bool autoFund,
+      required String nativeTokenContract,
+    });
+
+/// Function signature for disconnecting the kit session.
+typedef DisconnectCall = Future<void> Function();
+
+/// Builds the demo's [OZSmartAccountConfig] with explicit accepted builds and
+/// auth-digest mappings while preserving the upgraded-auth compatibility flags.
+OZSmartAccountConfig buildDemoKitConfig({
+  WebAuthnProvider? webauthnProvider,
+  OZStorageAdapter? storage,
+  OZExternalWalletAdapter? externalWallet,
+  OZExternalEd25519SignerAdapter? externalEd25519Adapter,
+}) {
+  return OZSmartAccountConfig(
+    rpcUrl: config.rpcUrl,
+    networkPassphrase: config.networkPassphrase,
+    accountWasmHash: config.accountWasmHash,
+    acceptedWasmHashes: config.acceptedWasmHashes,
+    authDigestSchemes: config.authDigestSchemes,
+    webauthnVerifierAddress: config.webauthnVerifierAddress,
+    // Empty URL strings disable the corresponding optional feature: the
+    // kit treats `null` as absent, falls back to the RPC-only submission
+    // path (no relayer) and the on-chain scan path (no indexer).
+    relayerUrl: config.defaultRelayerUrl.isEmpty
+        ? null
+        : config.defaultRelayerUrl,
+    indexerUrl: config.defaultIndexerUrl.isEmpty
+        ? null
+        : config.defaultIndexerUrl,
+    webauthnProvider: webauthnProvider,
+    storage: storage,
+    externalWallet: externalWallet,
+    externalEd25519Adapter: externalEd25519Adapter,
+    maxContextRuleScanId: config.maxContextRuleScanId,
+    // Older wallet extension builds sign only the legacy
+    // ENVELOPE_TYPE_SOROBAN_AUTHORIZATION preimage; keeping the legacy
+    // ADDRESS arm means the demo requires no minimum extension version
+    // (Freighter signs the address-bound form from 5.42.0). Flip to the
+    // SDK default (true) to require such a build.
+    useUpgradedAuthForWalletSigners: false,
+    // The relayer chain the demo submits through (OpenZeppelin Relayer
+    // Channels) parses the submitted auth XDR with a pre-protocol-27 schema
+    // and rejects ADDRESS_V2 entries. Legacy ADDRESS entries stay valid
+    // on-chain, so the kit requests and builds those instead. Remove this
+    // override once the relayer parses protocol-27 XDR.
+    useUpgradedAuth: false,
+  );
+}
 
 // ---------------------------------------------------------------------------
 // MainScreenFlow
@@ -68,19 +138,32 @@ class MainScreenFlow {
     required DemoStateNotifier demoState,
     required ActivityLogNotifier activityLog,
     DemoTokenServiceType? demoTokenService,
-  })  : _demoState = demoState,
-        _activityLog = activityLog,
-        _demoTokenService = demoTokenService;
+    BalanceFetcher? fetchBalance,
+    DeployPendingCall? deployPending,
+    DisconnectCall? disconnectKit,
+    KitConnectionReader? readConnection,
+  }) : _demoState = demoState,
+       _activityLog = activityLog,
+       _demoTokenService = demoTokenService,
+       _customFetchBalance = fetchBalance,
+       _deployPending = deployPending,
+       _disconnectKit = disconnectKit,
+       _readConnection = readConnection ?? demoState.readKitConnection;
 
   final DemoStateNotifier _demoState;
   final ActivityLogNotifier _activityLog;
 
   /// Optional service used by [deployPendingAndProvision] to provision the
   /// DEMO token after the smart-account contract is deployed. When null the
-  /// Deploy Now path completes XLM funding but skips DEMO token deploy + mint.
-  /// Tests typically leave this null; the production provider wires the
+  /// pending-deploy path completes XLM funding but skips DEMO token deploy +
+  /// mint. Tests typically leave this null; the production provider wires the
   /// shared [demoTokenServiceProvider].
   final DemoTokenServiceType? _demoTokenService;
+
+  final BalanceFetcher? _customFetchBalance;
+  final DeployPendingCall? _deployPending;
+  final DisconnectCall? _disconnectKit;
+  final KitConnectionReader _readConnection;
 
   /// Exposes the injected token service so other flows can share the same
   /// instance (e.g. [WalletCreationFlow] reads it via the [MainScreenFlow]
@@ -153,7 +236,9 @@ class MainScreenFlow {
       // DEMO token C-address is deterministic (admin keypair + salt are
       // pure constants); deriving it once at init time makes it available
       // to every screen across the kit's lifetime.
-      _demoState.updateDemoTokenContract(DemoTokenService.deriveContractAddress());
+      _demoState.updateDemoTokenContract(
+        DemoTokenService.deriveContractAddress(),
+      );
 
       _activityLog.success('Smart account kit initialised.');
 
@@ -190,39 +275,44 @@ class MainScreenFlow {
   /// DEMO token balance is only fetched when
   /// [WalletConnectionState.demoTokenContractId] is non-null.
   ///
-  /// All errors are caught, logged to the activity log at error level, and
-  /// never re-thrown. Stale balance labels remain visible.
+  /// Cancellation ([WebAuthnCancelled]) propagates to the caller, while other
+  /// refresh errors are caught and logged to the activity log at error level.
+  /// Stale balance labels remain visible.
   Future<void> refreshBalances() async {
     final state = _demoState.currentState;
     if (!state.isConnected) return;
     final contractId = state.contractId;
     if (contractId == null) return;
-    if (_demoState.kit == null) return;
+    final fetcher = _customFetchBalance;
+    if (_demoState.kit == null && fetcher == null) return;
+    final fetchBalance = fetcher ?? SACBalanceFetcher.fetchBalance;
 
     _activityLog.info('Refreshing balances...');
 
     try {
-      final xlm = await SACBalanceFetcher.fetchBalance(
+      final xlm = await fetchBalance(
         contract: config.nativeTokenContract,
         account: contractId,
         rpcUrl: config.rpcUrl,
       );
       _demoState.updateXlmBalance(formatStroopsBigIntAsXlm(xlm));
+    } on WebAuthnCancelled {
+      rethrow;
     } catch (e) {
-      _activityLog.error(
-        'Failed to refresh balance: ${_actionableMessage(e)}',
-      );
+      _activityLog.error('Failed to refresh balance: ${_actionableMessage(e)}');
     }
 
-    final demoTokenContractId = state.demoTokenContractId;
+    final demoTokenContractId = _demoState.currentState.demoTokenContractId;
     if (demoTokenContractId != null) {
       try {
-        final demo = await SACBalanceFetcher.fetchBalance(
+        final demo = await fetchBalance(
           contract: demoTokenContractId,
           account: contractId,
           rpcUrl: config.rpcUrl,
         );
         _demoState.updateDemoTokenBalance(formatStroopsBigIntAsXlm(demo));
+      } on WebAuthnCancelled {
+        rethrow;
       } catch (e) {
         _activityLog.error(
           'Failed to refresh balance: ${_actionableMessage(e)}',
@@ -239,98 +329,92 @@ class MainScreenFlow {
 
   /// Disconnects the current session, leaving the kit available for reuse.
   ///
-  /// Calls [OZSmartAccountKit.disconnect] to clear the kit's stored session,
-  /// then toggles connection state to disconnected via
-  /// [DemoStateNotifier.setDisconnected]. The kit instance and kit event
-  /// subscription are left in place so the next connect flow (Auto Connect,
-  /// indexer, or address) can run without re-initialising the SDK.
+  /// Runs under [DemoStateNotifier.runConnectionFlow], invokes
+  /// [OZSmartAccountKit.disconnect] when a kit is present, and reconciles
+  /// [DemoStateNotifier] with the kit's live connection in `finally`
+  /// (including no-kit sync). Logs `'Wallet disconnected.'` only after a
+  /// normal completion whose reconciled state is disconnected.
   ///
-  /// SDK teardown errors are caught and logged; connection state is cleared
-  /// regardless so the user is never stuck in a partially-connected state.
-  Future<void> disconnect() async {
-    // Clear the kit's stored session and toggle connection state; the kit and
-    // its subscription stay alive for reconnect (see doc comment above).
-    final kit = _demoState.kit;
-    if (kit != null) {
+  /// Rethrows [WebAuthnCancelled] unchanged with its stack after
+  /// reconciliation. Other SDK teardown errors are logged and preserve any
+  /// surviving kit connection.
+  Future<void> disconnect() {
+    return _demoState.runConnectionFlow(() async {
+      final customDisconnect = _disconnectKit;
+      final kit = _demoState.kit;
+      var teardownFailed = false;
       try {
-        await kit.disconnect();
-      } catch (e) {
-        _activityLog.error(
-          'Disconnect failed: ${_actionableMessage(e)}',
+        await reconcileConnection(
+          demoState: _demoState,
+          readConnection: _readConnection,
+          block: () async {
+            if (customDisconnect != null) {
+              await customDisconnect();
+            } else if (kit != null) {
+              await kit.disconnect();
+            }
+          },
         );
+      } on WebAuthnCancelled {
+        rethrow;
+      } catch (e) {
+        teardownFailed = true;
+        _activityLog.error('Disconnect failed: ${_actionableMessage(e)}');
       }
-    }
 
-    _demoState.setDisconnected();
-    _activityLog.info('Wallet disconnected.');
+      if (!teardownFailed && !_demoState.currentState.isConnected) {
+        _activityLog.info('Wallet disconnected.');
+      }
+    });
   }
 
   // -------------------------------------------------------------------------
   // Deploy pending
   // -------------------------------------------------------------------------
 
-  /// Deploys a pending smart account contract for [credentialId] and
-  /// marks the wallet as deployed in [DemoStateNotifier].
+  /// Deploys a pending smart account contract for [credentialId], reconciles
+  /// [DemoStateNotifier] with the kit's live connection, and provisions XLM
+  /// and DEMO balances.
   ///
-  /// Intended for the `Deploy Now` button on the main-screen undeployed
-  /// warning card, and by the result card on the wallet creation screen.
+  /// Used by the creation-result Deploy Now path (and shares its core
+  /// orchestration with Connect Wallet -> Pending Deployments).
   ///
-  /// On success the wallet is funded with XLM (via the SDK's autoFund flow)
-  /// and, when a [demoTokenService] is wired, the DEMO token is also
-  /// deployed and minted to the new wallet. Both balances are refreshed so
-  /// the wallet status card populates immediately.
-  ///
-  /// On success:
-  /// - [DemoStateNotifier.updateDeployed] is set to true.
-  /// - [refreshBalances] is called so the XLM balance populates.
-  /// - [provisionDemoTokens] is invoked so the DEMO contract id is recorded
-  ///   in [DemoStateNotifier] and the DEMO balance label populates. Mint
-  ///   failure is non-fatal — the deploy success is preserved.
-  /// - Success entries are appended to the activity log.
-  ///
-  /// On failure of the deploy step itself:
-  /// - An error entry is appended to the activity log.
-  /// - The error is rethrown so the calling widget can surface it inline
-  ///   (e.g. in the warning card's own error display area).
-  Future<void> deployPendingAndProvision({
+  /// Throws [StateError] (logging once) if no kit is initialised. Propagates
+  /// [WebAuthnCancelled] unchanged after reconciliation without returning a
+  /// result or logging a deployment failure. All other outcomes are returned
+  /// in [DeployAndProvisionResult].
+  Future<DeployAndProvisionResult> deployPendingAndProvision({
     required String credentialId,
+    void Function(String)? onProgress,
   }) async {
+    final customDeploy = _deployPending;
     final kit = _demoState.kit;
-    if (kit == null) {
+    if (customDeploy == null && kit == null) {
       _activityLog.error('Deployment failed: kit has not been initialised.');
       throw StateError('Cannot deploy: kit has not been initialised.');
     }
 
-    _activityLog.info('Deploying pending contract...');
-
-    try {
-      await kit.walletOperations.deployPendingCredential(
-        credentialId: credentialId,
-        autoFund: true,
-        nativeTokenContract: config.nativeTokenContract,
-      );
-      _demoState.updateDeployed(true);
-      _activityLog.success('Contract deployed successfully.');
-      await refreshBalances();
-    } catch (e) {
-      final message = _actionableMessage(e);
-      _activityLog.error('Deployment failed: $message');
-      rethrow;
-    }
-
-    // Provision DEMO tokens for the freshly deployed wallet, mirroring the
-    // auto-deploy path in WalletCreationFlow. Failure is non-fatal — the
-    // shared helper logs the curated error and returns null.
-    final contractId = _demoState.currentState.contractId;
-    if (contractId != null) {
-      await provisionDemoTokens(
-        service: _demoTokenService,
-        demoState: _demoState,
-        activityLog: _activityLog,
-        onRefreshBalances: refreshBalances,
-        recipientContractId: contractId,
-      );
-    }
+    return deployPendingWalletAndProvision(
+      credentialId: credentialId,
+      demoState: _demoState,
+      activityLog: _activityLog,
+      sdkCall: () => customDeploy != null
+          ? customDeploy(
+              credentialId: credentialId,
+              autoFund: true,
+              nativeTokenContract: config.nativeTokenContract,
+            )
+          : kit!.walletOperations.deployPendingCredential(
+              credentialId: credentialId,
+              autoFund: true,
+              nativeTokenContract: config.nativeTokenContract,
+            ),
+      readConnection: _readConnection,
+      refreshBalances: refreshBalances,
+      demoTokenService: _demoTokenService,
+      startLogMessage: 'Deploying pending contract...',
+      onProgress: onProgress,
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -390,37 +474,11 @@ class MainScreenFlow {
       );
     }
 
-    final kitConfig = OZSmartAccountConfig(
-      rpcUrl: config.rpcUrl,
-      networkPassphrase: config.networkPassphrase,
-      accountWasmHash: config.accountWasmHash,
-      webauthnVerifierAddress: config.webauthnVerifierAddress,
-      // Empty URL strings disable the corresponding optional feature: the
-      // kit treats `null` as absent, falls back to the RPC-only submission
-      // path (no relayer) and the on-chain scan path (no indexer).
-      relayerUrl: config.defaultRelayerUrl.isEmpty
-          ? null
-          : config.defaultRelayerUrl,
-      indexerUrl: config.defaultIndexerUrl.isEmpty
-          ? null
-          : config.defaultIndexerUrl,
+    final kitConfig = buildDemoKitConfig(
       webauthnProvider: webAuthnProvider,
       storage: storage,
       externalWallet: externalAdapter,
       externalEd25519Adapter: ed25519Adapter,
-      maxContextRuleScanId: config.maxContextRuleScanId,
-      // Older wallet extension builds sign only the legacy
-      // ENVELOPE_TYPE_SOROBAN_AUTHORIZATION preimage; keeping the legacy
-      // ADDRESS arm means the demo requires no minimum extension version
-      // (Freighter signs the address-bound form from 5.42.0). Flip to the
-      // SDK default (true) to require such a build.
-      useUpgradedAuthForWalletSigners: false,
-      // The relayer chain the demo submits through (OpenZeppelin Relayer
-      // Channels) parses the submitted auth XDR with a pre-protocol-27 schema
-      // and rejects ADDRESS_V2 entries. Legacy ADDRESS entries stay valid
-      // on-chain, so the kit requests and builds those instead. Remove this
-      // override once the relayer parses protocol-27 XDR.
-      useUpgradedAuth: false,
     );
 
     return OZSmartAccountKit.create(config: kitConfig);

@@ -41,44 +41,52 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('ContextRuleFlow.addContextRule', () {
-    test('happy path: single delegated signer, default, no expiry, no policies',
-        () async {
-      final mgr = MockContextRuleFlowManager()
-        ..addResult = const OZTransactionResult(success: true, hash: 'abc123');
+    test(
+      'happy path: single delegated signer, default, no expiry, no policies',
+      () async {
+        final mgr = MockContextRuleFlowManager()
+          ..addResult = const OZTransactionResult(
+            success: true,
+            hash: 'abc123',
+          );
 
-      final deps = ContextRuleFixtures.makeFlowWithDeps(
-        manager: mgr,
-        environment: MockBuilderEnvironment(),
-      );
+        final deps = ContextRuleFixtures.makeFlowWithDeps(
+          manager: mgr,
+          environment: MockBuilderEnvironment(),
+        );
 
-      final result = await deps.flow.addContextRule(
-        contextType: const OZContextRuleTypeDefault(),
-        name: 'DefaultRule',
-        signers: [OZDelegatedSigner(fixtureDelegatedAddress1)],
-        policies: const <FlowPolicyEntry>[],
-      );
+        final result = await deps.flow.addContextRule(
+          contextType: const OZContextRuleTypeDefault(),
+          name: 'DefaultRule',
+          signers: [OZDelegatedSigner(fixtureDelegatedAddress1)],
+          policies: const <FlowPolicyEntry>[],
+        );
 
-      expect(result.success, isTrue);
-      expect(result.hash, 'abc123');
-      expect(mgr.addCallCount, 1);
-      expect(mgr.lastAddedName, 'DefaultRule');
-      expect(mgr.lastAddedSigners?.length, 1);
-      expect(mgr.lastAddedPolicies, isEmpty);
-      expect(mgr.lastAddedSelectedSigners, isEmpty);
-      expect(mgr.lastAddedValidUntil, isNull);
-      expect(
-        deps.logEntries.any(
-          (e) =>
-              e.level == LogLevel.success &&
-              e.message.contains('Context rule created successfully'),
-        ),
-        isTrue,
-      );
-    });
+        expect(result.success, isTrue);
+        expect(result.hash, 'abc123');
+        expect(mgr.addCallCount, 1);
+        expect(mgr.lastAddedName, 'DefaultRule');
+        expect(mgr.lastAddedSigners?.length, 1);
+        expect(mgr.lastAddedPolicies, isEmpty);
+        expect(mgr.lastAddedSelectedSigners, isEmpty);
+        expect(mgr.lastAddedValidUntil, isNull);
+        expect(
+          deps.logEntries.any(
+            (e) =>
+                e.level == LogLevel.success &&
+                e.message.contains('Context rule created successfully'),
+          ),
+          isTrue,
+        );
+      },
+    );
 
     test('forwards multi-signer selectedSigners list verbatim', () async {
       final mgr = MockContextRuleFlowManager()
-        ..addResult = const OZTransactionResult(success: true, hash: 'deadbeef');
+        ..addResult = const OZTransactionResult(
+          success: true,
+          hash: 'deadbeef',
+        );
 
       final deps = ContextRuleFixtures.makeFlowWithDeps(
         manager: mgr,
@@ -94,8 +102,7 @@ void main() {
         ],
         policies: [
           const FlowPolicyEntry(
-            address:
-                'CAZJ3UVRY3R3S5C5BH32GMYBRSN23N75ZEEXEOLXOUUAHDFIMVP4AXUC',
+            address: 'CAZJ3UVRY3R3S5C5BH32GMYBRSN23N75ZEEXEOLXOUUAHDFIMVP4AXUC',
             installParams: OZSimpleThresholdPolicyParams(threshold: 2),
           ),
         ],
@@ -114,13 +121,72 @@ void main() {
       );
     });
 
-    test('failure: SDK result with success=false surfaces the raw on-chain '
-        'error verbatim under the "Failed to create context rule" prefix',
-        () async {
+    test(
+      'failure: SDK result with success=false surfaces the raw on-chain '
+      'error verbatim under the "Failed to create context rule" prefix',
+      () async {
+        final mgr = MockContextRuleFlowManager()
+          ..addResult = const OZTransactionResult(
+            success: false,
+            error: 'on-chain rejected: bad XDR payload',
+          );
+
+        final deps = ContextRuleFixtures.makeFlowWithDeps(
+          manager: mgr,
+          environment: MockBuilderEnvironment(),
+        );
+
+        final result = await deps.flow.addContextRule(
+          contextType: const OZContextRuleTypeDefault(),
+          name: 'rule',
+          signers: [OZDelegatedSigner(fixtureDelegatedAddress1)],
+          policies: const <FlowPolicyEntry>[],
+        );
+
+        expect(result.success, isFalse);
+        expect(
+          result.error,
+          'Failed to create context rule: on-chain rejected: bad XDR payload',
+        );
+        expect(deps.logEntries.any((e) => e.level == LogLevel.error), isTrue);
+      },
+    );
+
+    test(
+      'WebAuthnCancelled returns typed failure without leaking message',
+      () async {
+        final mgr = MockContextRuleFlowManager()
+          ..addError = const WebAuthnCancelled(message: 'user dismissed');
+
+        final deps = ContextRuleFixtures.makeFlowWithDeps(
+          manager: mgr,
+          environment: MockBuilderEnvironment(),
+        );
+
+        final result = await deps.flow.addContextRule(
+          contextType: const OZContextRuleTypeDefault(),
+          name: 'rule',
+          signers: [OZDelegatedSigner(fixtureDelegatedAddress1)],
+          policies: const <FlowPolicyEntry>[],
+        );
+
+        expect(result.success, isFalse);
+        expect(result.error, 'Passkey authentication cancelled');
+        expect(
+          deps.logEntries.any(
+            (e) => e.message.contains('Passkey authentication cancelled'),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test('contextRuleIds failure surfaces readable message with no hash or '
+        'success log', () async {
       final mgr = MockContextRuleFlowManager()
-        ..addResult = const OZTransactionResult(
-          success: false,
-          error: 'on-chain rejected: bad XDR payload',
+        ..addError = SmartAccountValidationException.invalidInput(
+          'contextRuleIds',
+          'multiple context rules match; choose one',
         );
 
       final deps = ContextRuleFixtures.makeFlowWithDeps(
@@ -135,42 +201,21 @@ void main() {
         policies: const <FlowPolicyEntry>[],
       );
 
+      const expectedMessage =
+          'Failed to create context rule: '
+          'The SDK could not select one context rule for this operation. '
+          'This transaction was not submitted. '
+          'Invalid input for contextRuleIds: '
+          'multiple context rules match; choose one';
       expect(result.success, isFalse);
-      expect(
-        result.error,
-        'Failed to create context rule: on-chain rejected: bad XDR payload',
-      );
-      expect(
-        deps.logEntries.any((e) => e.level == LogLevel.error),
-        isTrue,
-      );
-    });
-
-    test('WebAuthnCancelled returns typed failure without leaking message',
-        () async {
-      final mgr = MockContextRuleFlowManager()
-        ..addError = const WebAuthnCancelled(message: 'user dismissed');
-
-      final deps = ContextRuleFixtures.makeFlowWithDeps(
-        manager: mgr,
-        environment: MockBuilderEnvironment(),
-      );
-
-      final result = await deps.flow.addContextRule(
-        contextType: const OZContextRuleTypeDefault(),
-        name: 'rule',
-        signers: [OZDelegatedSigner(fixtureDelegatedAddress1)],
-        policies: const <FlowPolicyEntry>[],
-      );
-
-      expect(result.success, isFalse);
-      expect(result.error, 'Passkey authentication cancelled');
-      expect(
-        deps.logEntries.any(
-          (e) => e.message.contains('Passkey authentication cancelled'),
-        ),
-        isTrue,
-      );
+      expect(result.hash, isNull);
+      expect(result.error, equals(expectedMessage));
+      expect(deps.logEntries.any((e) => e.level == LogLevel.success), isFalse);
+      final errorLogs = deps.logEntries
+          .where((e) => e.level == LogLevel.error)
+          .toList();
+      expect(errorLogs, hasLength(1));
+      expect(errorLogs.single.message, equals(expectedMessage));
     });
 
     test('skips policies whose SCVal is null', () async {
@@ -188,8 +233,7 @@ void main() {
         signers: [OZDelegatedSigner(fixtureDelegatedAddress1)],
         policies: const [
           FlowPolicyEntry(
-            address:
-                'CAZJ3UVRY3R3S5C5BH32GMYBRSN23N75ZEEXEOLXOUUAHDFIMVP4AXUC',
+            address: 'CAZJ3UVRY3R3S5C5BH32GMYBRSN23N75ZEEXEOLXOUUAHDFIMVP4AXUC',
             installParams: null,
           ),
         ],
@@ -295,73 +339,74 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('ContextRuleFlow.loadAvailablePasskeySigners', () {
-    test('filters out signers whose verifier does not match WebAuthn',
-        () async {
-      final env = MockBuilderEnvironment();
-      final webauthnPasskey = OZExternalSigner.webAuthn(
-        verifierAddress: env.webauthnVerifierAddress,
-        publicKey: ContextRuleFixtures.makeWebAuthnPublicKey(),
-        credentialId: ContextRuleFixtures.makeCredentialIdBytes(seed: 0x30),
-      );
-      final ed25519 = OZExternalSigner.ed25519(
-        verifierAddress: _fakeEd25519Verifier,
-        publicKey: Uint8List(32),
-      );
+    test(
+      'filters out signers whose verifier does not match WebAuthn',
+      () async {
+        final env = MockBuilderEnvironment();
+        final webauthnPasskey = OZExternalSigner.webAuthn(
+          verifierAddress: env.webauthnVerifierAddress,
+          publicKey: ContextRuleFixtures.makeWebAuthnPublicKey(),
+          credentialId: ContextRuleFixtures.makeCredentialIdBytes(seed: 0x30),
+        );
+        final ed25519 = OZExternalSigner.ed25519(
+          verifierAddress: _fakeEd25519Verifier,
+          publicKey: Uint8List(32),
+        );
 
-      final mgr = MockContextRuleFlowManager()
-        ..rules = [
-          makeRule(
-            signers: [
-              webauthnPasskey,
-              ed25519,
-            ],
-          ),
-        ];
+        final mgr = MockContextRuleFlowManager()
+          ..rules = [
+            makeRule(signers: [webauthnPasskey, ed25519]),
+          ];
 
-      final deps = ContextRuleFixtures.makeFlowWithDeps(
-        manager: mgr,
-        environment: env,
-      );
+        final deps = ContextRuleFixtures.makeFlowWithDeps(
+          manager: mgr,
+          environment: env,
+        );
 
-      final loaded = await deps.flow.loadAvailablePasskeySigners();
-      expect(loaded.length, 1);
-      expect(loaded.first.verifierAddress, env.webauthnVerifierAddress);
-    });
+        final loaded = await deps.flow.loadAvailablePasskeySigners();
+        expect(loaded.length, 1);
+        expect(loaded.first.verifierAddress, env.webauthnVerifierAddress);
+      },
+    );
 
-    test('excludes the entry whose credential id matches excludeCredentialId',
-        () async {
-      final env = MockBuilderEnvironment();
-      final excluded = OZExternalSigner.webAuthn(
-        verifierAddress: env.webauthnVerifierAddress,
-        publicKey: ContextRuleFixtures.makeWebAuthnPublicKey(),
-        credentialId: ContextRuleFixtures.makeCredentialIdBytes(seed: 0x40),
-      );
-      final excludedCredId =
-          OZSmartAccountBuilders.getCredentialIdStringFromSigner(excluded);
-      final kept = OZExternalSigner.webAuthn(
-        verifierAddress: env.webauthnVerifierAddress,
-        publicKey: ContextRuleFixtures.makeWebAuthnPublicKey(seed: 0xCC),
-        credentialId: ContextRuleFixtures.makeCredentialIdBytes(seed: 0x50),
-      );
+    test(
+      'excludes the entry whose credential id matches excludeCredentialId',
+      () async {
+        final env = MockBuilderEnvironment();
+        final excluded = OZExternalSigner.webAuthn(
+          verifierAddress: env.webauthnVerifierAddress,
+          publicKey: ContextRuleFixtures.makeWebAuthnPublicKey(),
+          credentialId: ContextRuleFixtures.makeCredentialIdBytes(seed: 0x40),
+        );
+        final excludedCredId =
+            OZSmartAccountBuilders.getCredentialIdStringFromSigner(excluded);
+        final kept = OZExternalSigner.webAuthn(
+          verifierAddress: env.webauthnVerifierAddress,
+          publicKey: ContextRuleFixtures.makeWebAuthnPublicKey(seed: 0xCC),
+          credentialId: ContextRuleFixtures.makeCredentialIdBytes(seed: 0x50),
+        );
 
-      final mgr = MockContextRuleFlowManager()
-        ..rules = [
-          makeRule(signers: [excluded, kept]),
-        ];
+        final mgr = MockContextRuleFlowManager()
+          ..rules = [
+            makeRule(signers: [excluded, kept]),
+          ];
 
-      final deps = ContextRuleFixtures.makeFlowWithDeps(
-        manager: mgr,
-        environment: env,
-      );
+        final deps = ContextRuleFixtures.makeFlowWithDeps(
+          manager: mgr,
+          environment: env,
+        );
 
-      final loaded = await deps.flow.loadAvailablePasskeySigners(
-        excludeCredentialId: excludedCredId,
-      );
-      expect(loaded.length, 1);
-      final keptCredId =
-          OZSmartAccountBuilders.getCredentialIdStringFromSigner(loaded.first);
-      expect(keptCredId, isNot(excludedCredId));
-    });
+        final loaded = await deps.flow.loadAvailablePasskeySigners(
+          excludeCredentialId: excludedCredId,
+        );
+        expect(loaded.length, 1);
+        final keptCredId =
+            OZSmartAccountBuilders.getCredentialIdStringFromSigner(
+              loaded.first,
+            );
+        expect(keptCredId, isNot(excludedCredId));
+      },
+    );
 
     test('deduplicates passkeys across multiple rules', () async {
       final env = MockBuilderEnvironment();
@@ -419,22 +464,25 @@ void main() {
     const customToken =
         'CAZJ3UVRY3R3S5C5BH32GMYBRSN23N75ZEEXEOLXOUUAHDFIMVP4AXUC';
 
-    test('null guarded token resolves to native decimals without a fetch',
-        () async {
-      final env = MockBuilderEnvironment();
-      final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
+    test(
+      'null guarded token resolves to native decimals without a fetch',
+      () async {
+        final env = MockBuilderEnvironment();
+        final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
 
-      final resolved = await deps.flow.resolveSpendingLimitDecimals(null);
-      expect(resolved, nativeTokenDecimals);
-      expect(env.fetchTokenDecimalsCallCount, 0);
-    });
+        final resolved = await deps.flow.resolveSpendingLimitDecimals(null);
+        expect(resolved, nativeTokenDecimals);
+        expect(env.fetchTokenDecimalsCallCount, 0);
+      },
+    );
 
     test('native token resolves to native decimals without a fetch', () async {
       final env = MockBuilderEnvironment();
       final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
 
-      final resolved = await deps.flow
-          .resolveSpendingLimitDecimals(config.nativeTokenContract);
+      final resolved = await deps.flow.resolveSpendingLimitDecimals(
+        config.nativeTokenContract,
+      );
       expect(resolved, nativeTokenDecimals);
       expect(env.fetchTokenDecimalsCallCount, 0);
     });
@@ -443,8 +491,9 @@ void main() {
       final env = MockBuilderEnvironment()..tokenDecimals = 6;
       final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
 
-      final resolved =
-          await deps.flow.resolveSpendingLimitDecimals(customToken);
+      final resolved = await deps.flow.resolveSpendingLimitDecimals(
+        customToken,
+      );
       expect(resolved, 6);
       expect(env.fetchTokenDecimalsCallCount, 1);
       expect(env.lastFetchTokenDecimalsContract, customToken);
@@ -454,23 +503,26 @@ void main() {
       final env = MockBuilderEnvironment();
       final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
 
-      final resolved =
-          await deps.flow.resolveSpendingLimitDecimals('not-an-address');
+      final resolved = await deps.flow.resolveSpendingLimitDecimals(
+        'not-an-address',
+      );
       expect(resolved, nativeTokenDecimals);
       expect(env.fetchTokenDecimalsCallCount, 0);
     });
 
-    test('a fetch failure propagates so the caller can gate the form',
-        () async {
-      final env = MockBuilderEnvironment()
-        ..fetchTokenDecimalsError = StateError('rpc down');
-      final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
+    test(
+      'a fetch failure propagates so the caller can gate the form',
+      () async {
+        final env = MockBuilderEnvironment()
+          ..fetchTokenDecimalsError = StateError('rpc down');
+        final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
 
-      await expectLater(
-        deps.flow.resolveSpendingLimitDecimals(customToken),
-        throwsA(isA<StateError>()),
-      );
-    });
+        await expectLater(
+          deps.flow.resolveSpendingLimitDecimals(customToken),
+          throwsA(isA<StateError>()),
+        );
+      },
+    );
   });
 
   // ---------------------------------------------------------------------------
@@ -490,9 +542,7 @@ void main() {
 
   group('ContextRuleFlow.buildEd25519Signer', () {
     test('uses environment verifier address', () {
-      final env = MockBuilderEnvironment(
-        
-      );
+      final env = MockBuilderEnvironment();
       final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
 
       final signer = deps.flow.buildEd25519Signer(Uint8List(32));
@@ -517,14 +567,16 @@ void main() {
       );
     });
 
-    test('loadAvailablePasskeySigners throws StateError when env is null',
-        () async {
-      final deps = ContextRuleFixtures.makeFlowWithDeps();
-      await expectLater(
-        deps.flow.loadAvailablePasskeySigners,
-        throwsA(isA<StateError>()),
-      );
-    });
+    test(
+      'loadAvailablePasskeySigners throws StateError when env is null',
+      () async {
+        final deps = ContextRuleFixtures.makeFlowWithDeps();
+        await expectLater(
+          deps.flow.loadAvailablePasskeySigners,
+          throwsA(isA<StateError>()),
+        );
+      },
+    );
   });
 
   // ---------------------------------------------------------------------------
@@ -557,18 +609,23 @@ void main() {
       expect(msg, 'Rule name is required.');
     });
 
-    test('prefixes non-validation DemoError messages with "Transaction failed:"',
-        () {
-      final deps = ContextRuleFixtures.makeFlowWithDeps();
-      final msg = deps.flow.classifyAddRuleError(
-        const DemoError(
-          message: 'No passkey provider is available on this device.',
-          category: DemoErrorCategory.unexpected,
-        ),
-      );
-      expect(msg, contains('Transaction failed:'));
-      expect(msg, contains('No passkey provider is available on this device.'));
-    });
+    test(
+      'prefixes non-validation DemoError messages with "Transaction failed:"',
+      () {
+        final deps = ContextRuleFixtures.makeFlowWithDeps();
+        final msg = deps.flow.classifyAddRuleError(
+          const DemoError(
+            message: 'No passkey provider is available on this device.',
+            category: DemoErrorCategory.unexpected,
+          ),
+        );
+        expect(msg, contains('Transaction failed:'));
+        expect(
+          msg,
+          contains('No passkey provider is available on this device.'),
+        );
+      },
+    );
   });
 
   // ---------------------------------------------------------------------------
@@ -578,7 +635,10 @@ void main() {
   group('ContextRuleFlow.addContextRule — with expiry', () {
     test('validUntil resolves to current ledger + supplied offset', () async {
       final mgr = MockContextRuleFlowManager()
-        ..addResult = const OZTransactionResult(success: true, hash: 'expiryhash');
+        ..addResult = const OZTransactionResult(
+          success: true,
+          hash: 'expiryhash',
+        );
       final env = MockBuilderEnvironment(currentLedger: 10000);
       final deps = ContextRuleFixtures.makeFlowWithDeps(
         manager: mgr,
@@ -635,31 +695,41 @@ void main() {
       expect(deps.fakeManager.registeredAddresses, isEmpty);
     });
 
-    test('withCleanupOfDelegatedKeypairs clears delegated addresses on body success', () async {
-      final deps = ContextRuleFixtures.makeFlowWithManager();
-      final kp = KeyPair.random();
+    test(
+      'withCleanupOfDelegatedKeypairs clears delegated addresses on body success',
+      () async {
+        final deps = ContextRuleFixtures.makeFlowWithManager();
+        final kp = KeyPair.random();
 
-      await deps.flow.registerDelegatedKeypairs({kp.accountId: kp.secretSeed});
-      await deps.flow.withCleanupOfDelegatedKeypairs(() async {});
+        await deps.flow.registerDelegatedKeypairs({
+          kp.accountId: kp.secretSeed,
+        });
+        await deps.flow.withCleanupOfDelegatedKeypairs(() async {});
 
-      expect(deps.fakeManager.registeredAddresses, isEmpty);
-    });
+        expect(deps.fakeManager.registeredAddresses, isEmpty);
+      },
+    );
 
-    test('withCleanupOfDelegatedKeypairs clears delegated addresses when body throws', () async {
-      final deps = ContextRuleFixtures.makeFlowWithManager();
-      final kp = KeyPair.random();
+    test(
+      'withCleanupOfDelegatedKeypairs clears delegated addresses when body throws',
+      () async {
+        final deps = ContextRuleFixtures.makeFlowWithManager();
+        final kp = KeyPair.random();
 
-      await deps.flow.registerDelegatedKeypairs({kp.accountId: kp.secretSeed});
+        await deps.flow.registerDelegatedKeypairs({
+          kp.accountId: kp.secretSeed,
+        });
 
-      await expectLater(
-        deps.flow.withCleanupOfDelegatedKeypairs(
-          () async => throw Exception('body error'),
-        ),
-        throwsA(isA<Exception>()),
-      );
+        await expectLater(
+          deps.flow.withCleanupOfDelegatedKeypairs(
+            () async => throw Exception('body error'),
+          ),
+          throwsA(isA<Exception>()),
+        );
 
-      expect(deps.fakeManager.registeredAddresses, isEmpty);
-    });
+        expect(deps.fakeManager.registeredAddresses, isEmpty);
+      },
+    );
 
     // Regression (cancel-leak guard): when Ed25519 registration throws after
     // the delegated keypairs were already registered, withMultiSignerRegistration
@@ -692,8 +762,11 @@ void main() {
       );
 
       // Body must not run when registration fails.
-      expect(bodyRan, isFalse,
-          reason: 'body must not run when Ed25519 registration throws');
+      expect(
+        bodyRan,
+        isFalse,
+        reason: 'body must not run when Ed25519 registration throws',
+      );
 
       // The method itself cleaned up the delegated keypair registered first;
       // the test performed no cleanup of its own. If Ed25519 registration were
@@ -702,11 +775,11 @@ void main() {
       expect(
         deps.fakeManager.registeredAddresses,
         isEmpty,
-        reason: 'delegated keypairs must not leak when Ed25519 registration throws',
+        reason:
+            'delegated keypairs must not leak when Ed25519 registration throws',
       );
     });
   });
-
 
   // ---------------------------------------------------------------------------
   // Scenario 8 — addContextRule input validation surfacing
@@ -749,7 +822,10 @@ void main() {
     test('FlowPolicyEntry.installParams is encoded into the manager.policies '
         'map', () async {
       final mgr = MockContextRuleFlowManager()
-        ..addResult = const OZTransactionResult(success: true, hash: 'policyhash');
+        ..addResult = const OZTransactionResult(
+          success: true,
+          hash: 'policyhash',
+        );
       final deps = ContextRuleFixtures.makeFlowWithDeps(
         manager: mgr,
         environment: MockBuilderEnvironment(),
@@ -796,8 +872,9 @@ void main() {
 
     test('buildCallContractContextType trims surrounding whitespace', () {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
-      final result =
-          deps.flow.buildCallContractContextType('   $fixtureContractId   ');
+      final result = deps.flow.buildCallContractContextType(
+        '   $fixtureContractId   ',
+      );
       expect(result, isA<OZContextRuleTypeCallContract>());
       expect(
         (result as OZContextRuleTypeCallContract).contractAddress,
@@ -805,16 +882,18 @@ void main() {
       );
     });
 
-    test('buildCreateContractContextType keeps the supplied WASM hash bytes',
-        () {
-      final deps = ContextRuleFixtures.makeFlowWithDeps();
-      final hash = Uint8List.fromList(List<int>.generate(32, (i) => i));
-      final result = deps.flow.buildCreateContractContextType(hash);
-      expect(result, isA<OZContextRuleTypeCreateContract>());
-      expect(
-        (result as OZContextRuleTypeCreateContract).wasmHash,
-        equals(hash),
-      );
-    });
+    test(
+      'buildCreateContractContextType keeps the supplied WASM hash bytes',
+      () {
+        final deps = ContextRuleFixtures.makeFlowWithDeps();
+        final hash = Uint8List.fromList(List<int>.generate(32, (i) => i));
+        final result = deps.flow.buildCreateContractContextType(hash);
+        expect(result, isA<OZContextRuleTypeCreateContract>());
+        expect(
+          (result as OZContextRuleTypeCreateContract).wasmHash,
+          equals(hash),
+        );
+      },
+    );
   });
 }

@@ -24,6 +24,26 @@ abstract final class AgentDefaults {
   static const String accountWasmHash =
       'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1';
 
+  static const String _legacyAccountWasmHash =
+      '86b49fe03f7df0ad1c2a28bd8361b923ab57096e09f397f92f0c00ae3bd06d28';
+
+  /// Account builds accepted by the reference agent: current v0.8.0, then
+  /// v0.7.0.
+  static const List<String> acceptedWasmHashes = <String>[
+    accountWasmHash,
+    _legacyAccountWasmHash,
+  ];
+
+  /// Auth digest scheme overrides for accepted account builds.
+  ///
+  /// Maps the v0.7.0 build to [OZAuthDigestScheme.legacyConcat]; the SDK
+  /// built-in table supplies [OZAuthDigestScheme.preimageV1] for
+  /// [accountWasmHash].
+  static const Map<String, OZAuthDigestScheme> authDigestSchemes =
+      <String, OZAuthDigestScheme>{
+        _legacyAccountWasmHash: OZAuthDigestScheme.legacyConcat,
+      };
+
   /// WebAuthn (secp256r1) signature verifier contract address. Required by
   /// [OZSmartAccountConfig] even though the headless agent never signs with a
   /// passkey.
@@ -113,7 +133,9 @@ class AgentConfig {
     this.destinationAddress,
     this.coordinationBaseUrl = AgentDefaults.coordinationBaseUrl,
     this.coordinationToken = AgentDefaults.coordinationToken,
-    this.pollInterval = const Duration(seconds: AgentDefaults.pollIntervalSeconds),
+    this.pollInterval = const Duration(
+      seconds: AgentDefaults.pollIntervalSeconds,
+    ),
     this.pollMaxAttempts = AgentDefaults.pollMaxAttempts,
   });
 
@@ -123,7 +145,10 @@ class AgentConfig {
   /// Stellar network passphrase.
   final String networkPassphrase;
 
-  /// 64-character hex WASM hash of the smart-account contract.
+  /// 64-character hex WASM hash of the smart-account contract added to
+  /// [AgentDefaults.acceptedWasmHashes] when absent. A custom build outside
+  /// the SDK built-in table requires an explicit digest mapping in
+  /// [AgentDefaults.authDigestSchemes].
   final String accountWasmHash;
 
   /// WebAuthn signature verifier contract address (C-address).
@@ -288,9 +313,8 @@ class AgentConfig {
     final environment = env ?? Platform.environment;
     final argMap = _parseArgs(args);
 
-    final resolvedJsonPath = argMap['config'] ??
-        environment['AGENT_CONFIG_FILE'] ??
-        jsonPath;
+    final resolvedJsonPath =
+        argMap['config'] ?? environment['AGENT_CONFIG_FILE'] ?? jsonPath;
     final Map<String, dynamic> json = resolvedJsonPath == null
         ? const <String, dynamic>{}
         : _readJsonFile(resolvedJsonPath);
@@ -328,48 +352,85 @@ class AgentConfig {
     );
 
     return AgentConfig(
-      rpcUrl: pick('rpc-url', 'AGENT_RPC_URL', 'rpcUrl') ?? AgentDefaults.rpcUrl,
+      rpcUrl:
+          pick('rpc-url', 'AGENT_RPC_URL', 'rpcUrl') ?? AgentDefaults.rpcUrl,
       networkPassphrase:
-          pick('network-passphrase', 'AGENT_NETWORK_PASSPHRASE',
-                  'networkPassphrase') ??
-              AgentDefaults.networkPassphrase,
+          pick(
+            'network-passphrase',
+            'AGENT_NETWORK_PASSPHRASE',
+            'networkPassphrase',
+          ) ??
+          AgentDefaults.networkPassphrase,
       accountWasmHash:
-          pick('account-wasm-hash', 'AGENT_ACCOUNT_WASM_HASH',
-                  'accountWasmHash') ??
-              AgentDefaults.accountWasmHash,
+          pick(
+            'account-wasm-hash',
+            'AGENT_ACCOUNT_WASM_HASH',
+            'accountWasmHash',
+          ) ??
+          AgentDefaults.accountWasmHash,
       webauthnVerifierAddress:
-          pick('webauthn-verifier', 'AGENT_WEBAUTHN_VERIFIER',
-                  'webauthnVerifierAddress') ??
-              AgentDefaults.webauthnVerifierAddress,
+          pick(
+            'webauthn-verifier',
+            'AGENT_WEBAUTHN_VERIFIER',
+            'webauthnVerifierAddress',
+          ) ??
+          AgentDefaults.webauthnVerifierAddress,
       ed25519VerifierAddress:
-          pick('ed25519-verifier', 'AGENT_ED25519_VERIFIER',
-                  'ed25519VerifierAddress') ??
-              AgentDefaults.ed25519VerifierAddress,
-      relayerUrl: pick('relayer-url', 'AGENT_RELAYER_URL', 'relayerUrl') ??
+          pick(
+            'ed25519-verifier',
+            'AGENT_ED25519_VERIFIER',
+            'ed25519VerifierAddress',
+          ) ??
+          AgentDefaults.ed25519VerifierAddress,
+      relayerUrl:
+          pick('relayer-url', 'AGENT_RELAYER_URL', 'relayerUrl') ??
           AgentDefaults.relayerUrl,
       tokenContractId:
           pick('token-contract', 'AGENT_TOKEN_CONTRACT', 'tokenContractId') ??
-              AgentDefaults.nativeTokenContract,
-      tokenDecimals: pickInt('token-decimals', 'AGENT_TOKEN_DECIMALS',
-          'tokenDecimals', AgentDefaults.tokenDecimals),
+          AgentDefaults.nativeTokenContract,
+      tokenDecimals: pickInt(
+        'token-decimals',
+        'AGENT_TOKEN_DECIMALS',
+        'tokenDecimals',
+        AgentDefaults.tokenDecimals,
+      ),
       amount: pick('amount', 'AGENT_AMOUNT', 'amount') ?? AgentDefaults.amount,
-      smartAccountContractId:
-          pick('smart-account', 'AGENT_SMART_ACCOUNT', 'smartAccountContractId'),
-      agentSecretSeed:
-          pick('secret-seed', 'AGENT_SECRET_SEED', 'agentSecretSeed'),
-      destinationAddress:
-          pick('destination', 'AGENT_DESTINATION', 'destinationAddress'),
+      smartAccountContractId: pick(
+        'smart-account',
+        'AGENT_SMART_ACCOUNT',
+        'smartAccountContractId',
+      ),
+      agentSecretSeed: pick(
+        'secret-seed',
+        'AGENT_SECRET_SEED',
+        'agentSecretSeed',
+      ),
+      destinationAddress: pick(
+        'destination',
+        'AGENT_DESTINATION',
+        'destinationAddress',
+      ),
       coordinationBaseUrl:
-          pick('coordination-url', 'AGENT_COORDINATION_URL',
-                  'coordinationBaseUrl') ??
-              AgentDefaults.coordinationBaseUrl,
+          pick(
+            'coordination-url',
+            'AGENT_COORDINATION_URL',
+            'coordinationBaseUrl',
+          ) ??
+          AgentDefaults.coordinationBaseUrl,
       coordinationToken:
-          pick('coordination-token', 'AGENT_COORDINATION_TOKEN',
-                  'coordinationToken') ??
-              AgentDefaults.coordinationToken,
+          pick(
+            'coordination-token',
+            'AGENT_COORDINATION_TOKEN',
+            'coordinationToken',
+          ) ??
+          AgentDefaults.coordinationToken,
       pollInterval: Duration(seconds: pollSeconds),
-      pollMaxAttempts: pickInt('poll-max-attempts', 'AGENT_POLL_MAX_ATTEMPTS',
-          'pollMaxAttempts', AgentDefaults.pollMaxAttempts),
+      pollMaxAttempts: pickInt(
+        'poll-max-attempts',
+        'AGENT_POLL_MAX_ATTEMPTS',
+        'pollMaxAttempts',
+        AgentDefaults.pollMaxAttempts,
+      ),
     );
   }
 

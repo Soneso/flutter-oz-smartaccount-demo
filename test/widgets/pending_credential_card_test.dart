@@ -9,8 +9,7 @@ import 'package:smart_account_demo/widgets/pending_credential_card.dart';
 // Helpers
 // ---------------------------------------------------------------------------
 
-const String _longCredId =
-    'dGVzdC1jcmVkZW50aWFsLWlkLWZpeHR1cmVleGFtcGxl';
+const String _longCredId = 'dGVzdC1jcmVkZW50aWFsLWlkLWZpeHR1cmVleGFtcGxl';
 const String _contractId =
     'CABC1234567890123456789012345678901234567890123456789012';
 
@@ -20,6 +19,8 @@ Widget _buildCard({
   String? nickname,
   bool enabled = true,
   bool isDeploying = false,
+  String? deployProgress,
+  bool showRetryDeploy = true,
   String? errorMessage,
   Future<void> Function()? onRetry,
   Future<void> Function()? onDelete,
@@ -32,6 +33,8 @@ Widget _buildCard({
         nickname: nickname,
         enabled: enabled,
         isDeploying: isDeploying,
+        deployProgress: deployProgress,
+        showRetryDeploy: showRetryDeploy,
         errorMessage: errorMessage,
         onRetryDeploy: onRetry ?? () async {},
         onDelete: onDelete ?? () async {},
@@ -66,15 +69,12 @@ void main() {
       expect(find.text('Delete'), findsOneWidget);
     });
 
-    testWidgets('credential ID is truncated (first 12 + last 8)', (tester) async {
+    testWidgets('credential ID is truncated (first 12 + last 8)', (
+      tester,
+    ) async {
       await tester.pumpWidget(_buildCard());
-      // Verify truncation: should NOT show the full raw string.
       expect(find.text(_longCredId), findsNothing);
-      // Should contain ellipsis.
-      expect(
-        find.textContaining('...'),
-        findsWidgets,
-      );
+      expect(find.textContaining('...'), findsWidgets);
     });
 
     testWidgets('null contractId shows "Unknown"', (tester) async {
@@ -83,23 +83,93 @@ void main() {
     });
 
     testWidgets('nickname appears after credential ID', (tester) async {
-      await tester.pumpWidget(
-        _buildCard(nickname: 'My Key'),
-      );
+      await tester.pumpWidget(_buildCard(nickname: 'My Key'));
       expect(find.textContaining('My Key'), findsOneWidget);
     });
 
-    testWidgets('shows loading label when isDeploying = true', (tester) async {
-      await tester.pumpWidget(_buildCard(isDeploying: true));
-      // LoadingButton shows "Deploying..." while loading — trigger a loading
-      // state by checking that "Retry Deploy" can still be found in idle state.
-      expect(find.text('Retry Deploy'), findsOneWidget);
+    testWidgets(
+      'shows "Deploying..." and disables both buttons when isDeploying = true',
+      (tester) async {
+        await tester.pumpWidget(_buildCard(isDeploying: true));
+
+        expect(find.text('Deploying...'), findsOneWidget);
+        expect(find.text('Retry Deploy'), findsNothing);
+        // Delete never displays deployment progress; it stays "Delete" and disabled.
+        expect(find.text('Delete'), findsOneWidget);
+
+        final retryBtn = tester.widget<FilledButton>(find.byType(FilledButton));
+        final deleteBtn = tester.widget<OutlinedButton>(
+          find.byType(OutlinedButton),
+        );
+        expect(retryBtn.onPressed, isNull);
+        expect(deleteBtn.onPressed, isNull);
+      },
+    );
+
+    testWidgets(
+      'shows dynamic deployProgress on Retry Deploy only, never on Delete',
+      (tester) async {
+        await tester.pumpWidget(
+          _buildCard(
+            isDeploying: true,
+            deployProgress: 'Deploying contract...',
+          ),
+        );
+        expect(find.text('Deploying contract...'), findsOneWidget);
+        expect(find.text('Delete'), findsOneWidget);
+
+        await tester.pumpWidget(
+          _buildCard(
+            isDeploying: true,
+            deployProgress: 'Deploying demo token...',
+          ),
+        );
+        expect(find.text('Deploying demo token...'), findsOneWidget);
+        expect(find.text('Delete'), findsOneWidget);
+      },
+    );
+
+    testWidgets('enabled: false disables both buttons and rejects taps', (
+      tester,
+    ) async {
+      var retryCalls = 0;
+      var deleteCalls = 0;
+      await tester.pumpWidget(
+        _buildCard(
+          enabled: false,
+          onRetry: () async => retryCalls++,
+          onDelete: () async => deleteCalls++,
+        ),
+      );
+
+      final retryBtn = tester.widget<FilledButton>(find.byType(FilledButton));
+      final deleteBtn = tester.widget<OutlinedButton>(
+        find.byType(OutlinedButton),
+      );
+      expect(retryBtn.onPressed, isNull);
+      expect(deleteBtn.onPressed, isNull);
+
+      await tester.tap(find.text('Retry Deploy'));
+      await tester.tap(find.text('Delete'));
+      await tester.pump();
+
+      expect(retryCalls, 0);
+      expect(deleteCalls, 0);
     });
 
+    testWidgets(
+      'showRetryDeploy: false hides Retry Deploy while keeping Delete',
+      (tester) async {
+        await tester.pumpWidget(_buildCard(showRetryDeploy: false));
+        expect(find.text('Retry Deploy'), findsNothing);
+        expect(find.byType(FilledButton), findsNothing);
+        expect(find.text('Delete'), findsOneWidget);
+        expect(find.byType(OutlinedButton), findsOneWidget);
+      },
+    );
+
     testWidgets('shows inline error when errorMessage is set', (tester) async {
-      await tester.pumpWidget(
-        _buildCard(errorMessage: 'Deployment failed.'),
-      );
+      await tester.pumpWidget(_buildCard(errorMessage: 'Deployment failed.'));
       expect(find.text('Deployment failed.'), findsOneWidget);
     });
 
@@ -110,9 +180,7 @@ void main() {
 
     testWidgets('onRetryDeploy callback is invoked', (tester) async {
       var called = false;
-      await tester.pumpWidget(
-        _buildCard(onRetry: () async { called = true; }),
-      );
+      await tester.pumpWidget(_buildCard(onRetry: () async => called = true));
       await tester.tap(find.text('Retry Deploy'));
       await tester.pump();
       expect(called, isTrue);
@@ -120,9 +188,7 @@ void main() {
 
     testWidgets('onDelete callback is invoked', (tester) async {
       var called = false;
-      await tester.pumpWidget(
-        _buildCard(onDelete: () async { called = true; }),
-      );
+      await tester.pumpWidget(_buildCard(onDelete: () async => called = true));
       await tester.tap(find.text('Delete'));
       await tester.pump();
       expect(called, isTrue);
@@ -147,8 +213,7 @@ void main() {
 
     test('nickname appended after truncated id', () {
       const id = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890abcdefgh';
-      final display =
-          PendingCredentialCard.formatCredentialId(id, 'My Phone');
+      final display = PendingCredentialCard.formatCredentialId(id, 'My Phone');
       expect(display, contains('My Phone'));
       expect(display, contains('(My Phone)'));
     });

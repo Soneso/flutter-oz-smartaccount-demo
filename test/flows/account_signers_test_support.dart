@@ -42,7 +42,6 @@ final class AccountSignersFixtures {
     String? contractId,
     String? credentialId,
     bool isConnected = true,
-    bool isDeployed = true,
   }) {
     final container = ProviderContainer();
     addTearDown(container.dispose);
@@ -50,10 +49,9 @@ final class AccountSignersFixtures {
     final activityLog = container.read(activityLogProvider.notifier);
 
     if (isConnected) {
-      demoState.setConnected(
-        contractId: contractId ?? defaultContractId,
-        credentialId: credentialId ?? defaultCredentialId,
-        isDeployed: isDeployed,
+      demoState.applyConnection(
+        contractId ?? defaultContractId,
+        credentialId ?? defaultCredentialId,
       );
     }
 

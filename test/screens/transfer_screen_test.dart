@@ -67,10 +67,10 @@ MockContextRuleManager _buildMultiSignerContextManager() {
 /// A stub [MainScreenFlow] for screen tests.
 class _NoOpMainScreenFlow extends MainScreenFlow {
   _NoOpMainScreenFlow()
-      : super(
-          demoState: ProviderContainer().read(demoStateProvider.notifier),
-          activityLog: ProviderContainer().read(activityLogProvider.notifier),
-        );
+    : super(
+        demoState: ProviderContainer().read(demoStateProvider.notifier),
+        activityLog: ProviderContainer().read(activityLogProvider.notifier),
+      );
 
   @override
   Future<void> refreshBalances() async {}
@@ -84,10 +84,9 @@ Widget _wrapWithFlow(TransferFlow? flow, {bool isConnected = true}) {
         final notifier = DemoStateNotifier();
         if (isConnected) {
           Future.microtask(() {
-            notifier.setConnected(
-              contractId: TransferFixtures.defaultContractId,
-              credentialId: TransferFixtures.defaultCredentialId,
-              isDeployed: true,
+            notifier.applyConnection(
+              TransferFixtures.defaultContractId,
+              TransferFixtures.defaultCredentialId,
             );
             notifier.updateXlmBalance('99.5');
           });
@@ -97,9 +96,7 @@ Widget _wrapWithFlow(TransferFlow? flow, {bool isConnected = true}) {
       activityLogProvider.overrideWith(ActivityLogNotifier.new),
       mainScreenFlowProvider.overrideWith((_) => _NoOpMainScreenFlow()),
     ],
-    child: MaterialApp(
-      home: TransferScreen(flow: flow),
-    ),
+    child: MaterialApp(home: TransferScreen(flow: flow)),
   );
 }
 
@@ -109,14 +106,12 @@ Widget _wrapWithFlow(TransferFlow? flow, {bool isConnected = true}) {
 
 void main() {
   group('TransferScreen — not connected guard', () {
-    testWidgets('shows "No wallet connected." error card when not connected',
-        (tester) async {
+    testWidgets('shows "No wallet connected." error card when not connected', (
+      tester,
+    ) async {
       await tester.pumpWidget(_wrapWithFlow(null, isConnected: false));
       await tester.pump();
-      expect(
-        find.textContaining('No wallet connected.'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('No wallet connected.'), findsOneWidget);
     });
 
     testWidgets('shows "Go Back" button when not connected', (tester) async {
@@ -191,15 +186,18 @@ void main() {
   });
 
   group('TransferScreen — validation', () {
-    testWidgets('amount helper text shows "Amount to transfer"', (tester) async {
+    testWidgets('amount helper text shows "Amount to transfer"', (
+      tester,
+    ) async {
       final deps = TransferFixtures.makeFlowWithDeps();
       await tester.pumpWidget(_wrapWithFlow(deps.flow));
       await tester.pump();
       expect(find.text('Amount to transfer'), findsOneWidget);
     });
 
-    testWidgets('recipient helper text shows verbatim supporting text',
-        (tester) async {
+    testWidgets('recipient helper text shows verbatim supporting text', (
+      tester,
+    ) async {
       final deps = TransferFixtures.makeFlowWithDeps();
       await tester.pumpWidget(_wrapWithFlow(deps.flow));
       await tester.pump();
@@ -234,10 +232,7 @@ void main() {
       await tester.enterText(find.byType(TextField).at(1), '1e5');
       await tester.pump();
 
-      expect(
-        find.text('Scientific notation is not supported'),
-        findsOneWidget,
-      );
+      expect(find.text('Scientific notation is not supported'), findsOneWidget);
     });
   });
 
@@ -254,10 +249,7 @@ void main() {
         find.byType(TextField).first,
         TransferFixtures.defaultRecipient,
       );
-      await tester.enterText(
-        find.byType(TextField).at(1),
-        '10.0',
-      );
+      await tester.enterText(find.byType(TextField).at(1), '10.0');
       await tester.pump();
 
       // Tap the Transfer button (first occurrence in tree — the AppBar title appears last).
@@ -367,69 +359,67 @@ void main() {
       },
     );
 
-    testWidgets(
-      'picker Cancel returns silently — no error banner shown',
-      (tester) async {
-        final contextMgr = _buildMultiSignerContextManager();
-        final deps = TransferFixtures.makeFlowWithDeps(
-          contextRuleManager: contextMgr,
-        );
+    testWidgets('picker Cancel returns silently: no error banner shown', (
+      tester,
+    ) async {
+      final contextMgr = _buildMultiSignerContextManager();
+      final deps = TransferFixtures.makeFlowWithDeps(
+        contextRuleManager: contextMgr,
+      );
 
-        await tester.pumpWidget(_wrapWithFlow(deps.flow));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpWidget(_wrapWithFlow(deps.flow));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
 
-        await tester.enterText(
-          find.byType(TextField).first,
-          TransferFixtures.defaultRecipient,
-        );
-        await tester.enterText(find.byType(TextField).at(1), '5.0');
-        await tester.pump();
+      await tester.enterText(
+        find.byType(TextField).first,
+        TransferFixtures.defaultRecipient,
+      );
+      await tester.enterText(find.byType(TextField).at(1), '5.0');
+      await tester.pump();
 
-        await tester.tap(find.text('Transfer').first);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Transfer').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
 
-        // Cancel the picker.
-        await tester.tap(find.text('Cancel'));
-        await tester.pump();
+      // Cancel the picker.
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
 
-        // No error banner, no result card.
-        expect(find.textContaining('Transfer failed'), findsNothing);
-        expect(find.text('Transfer Successful'), findsNothing);
-        // Form is still visible.
-        expect(find.text('Recipient Address'), findsOneWidget);
-      },
-    );
+      // No error banner, no result card.
+      expect(find.textContaining('Transfer failed'), findsNothing);
+      expect(find.text('Transfer Successful'), findsNothing);
+      // Form is still visible.
+      expect(find.text('Recipient Address'), findsOneWidget);
+    });
 
-    testWidgets(
-      'picker shown when two delegated signers available',
-      (tester) async {
-        final contextMgr = _buildMultiSignerContextManager();
-        final deps = TransferFixtures.makeFlowWithDeps(
-          contextRuleManager: contextMgr,
-        );
+    testWidgets('picker shown when two delegated signers available', (
+      tester,
+    ) async {
+      final contextMgr = _buildMultiSignerContextManager();
+      final deps = TransferFixtures.makeFlowWithDeps(
+        contextRuleManager: contextMgr,
+      );
 
-        await tester.pumpWidget(_wrapWithFlow(deps.flow));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpWidget(_wrapWithFlow(deps.flow));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
 
-        await tester.enterText(
-          find.byType(TextField).first,
-          TransferFixtures.defaultRecipient,
-        );
-        await tester.enterText(find.byType(TextField).at(1), '5.0');
-        await tester.pump();
+      await tester.enterText(
+        find.byType(TextField).first,
+        TransferFixtures.defaultRecipient,
+      );
+      await tester.enterText(find.byType(TextField).at(1), '5.0');
+      await tester.pump();
 
-        await tester.tap(find.text('Transfer').first);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Transfer').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
 
-        // Picker shown with 'Select Signers' heading.
-        expect(find.text('Select Signers'), findsOneWidget);
-        // Both delegated signers listed; each row exposes a single Checkbox.
-        expect(find.byType(Checkbox), findsNWidgets(2));
-      },
-    );
+      // Picker shown with 'Select Signers' heading.
+      expect(find.text('Select Signers'), findsOneWidget);
+      // Both delegated signers listed; each row exposes a single Checkbox.
+      expect(find.byType(Checkbox), findsNWidgets(2));
+    });
   });
 }

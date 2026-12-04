@@ -40,11 +40,7 @@ enum DemoErrorCategory {
 
 /// An error with a user-facing message and a machine-readable category.
 final class DemoError implements Exception {
-  const DemoError({
-    required this.message,
-    required this.category,
-    this.cause,
-  });
+  const DemoError({required this.message, required this.category, this.cause});
 
   /// Short, actionable message suitable for display in the UI.
   /// Must not contain stack traces, raw XDR, or signing payloads.
@@ -59,6 +55,56 @@ final class DemoError implements Exception {
 
   @override
   String toString() => 'DemoError($category): $message';
+}
+
+// ---------------------------------------------------------------------------
+// Context-rule selection error wrapper
+// ---------------------------------------------------------------------------
+
+/// Prefix prepended to SDK context-rule selection errors (error 7003).
+const String contextRuleSelectionPrefix =
+    'The SDK could not select one context rule for this operation. '
+    'This transaction was not submitted.';
+
+/// Wraps an SDK context-rule selection [SmartAccountInvalidInput] failure with
+/// a readable explanation while preserving the SDK exception as [cause].
+final class ContextRuleSelectionException implements Exception {
+  /// Constructs a rule-selection exception.
+  const ContextRuleSelectionException({
+    required this.message,
+    required this.cause,
+  });
+
+  /// Complete user-facing message: [contextRuleSelectionPrefix], a space, and
+  /// the unchanged SDK message.
+  final String message;
+
+  /// The underlying SDK [SmartAccountInvalidInput] exception.
+  final SmartAccountInvalidInput cause;
+
+  @override
+  String toString() => message;
+}
+
+/// Runs [action] and translates only SDK context-rule selection errors
+/// ([SmartAccountInvalidInput] whose [SmartAccountInvalidInput.message] starts
+/// with `'Invalid input for contextRuleIds:'`) into
+/// [ContextRuleSelectionException].
+///
+/// Every unrelated object (including [WebAuthnCancelled]) is rethrown
+/// unchanged with its original stack trace.
+Future<T> withReadableRuleErrors<T>(Future<T> Function() action) async {
+  try {
+    return await action();
+  } on SmartAccountInvalidInput catch (e) {
+    if (!e.message.startsWith('Invalid input for contextRuleIds:')) {
+      rethrow;
+    }
+    throw ContextRuleSelectionException(
+      message: '$contextRuleSelectionPrefix ${e.message}',
+      cause: e,
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -152,6 +198,16 @@ DemoError classifyError(Object error, {String? context}) {
     return error;
   }
 
+  // Must precede [_isNetworkError] and the 240-char truncation fallback so the
+  // complete readable rule-selection message is preserved verbatim.
+  if (error is ContextRuleSelectionException) {
+    return DemoError(
+      message: '$prefix${error.message}',
+      category: DemoErrorCategory.onChain,
+      cause: error,
+    );
+  }
+
   if (error is SmartAccountException) {
     return DemoError(
       message: '$prefix${error.message}',
@@ -178,7 +234,8 @@ DemoError classifyError(Object error, {String? context}) {
   }
   if (error is WalletNetworkMismatchException) {
     return DemoError(
-      message: '${prefix}Connected wallet is on the wrong network. '
+      message:
+          '${prefix}Connected wallet is on the wrong network. '
           'Switch to Testnet and try again.',
       category: DemoErrorCategory.validation,
       cause: error,

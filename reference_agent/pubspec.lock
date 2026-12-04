@@ -272,10 +272,11 @@ packages:
   stellar_flutter_sdk:
     dependency: "direct main"
     description:
-      name: stellar_flutter_sdk
-      sha256: "399e8aff71a6ce8cd5261a81cbddc8292e2556e2821532aa1e24f7412719a1f8"
-      url: "https://pub.dev"
-    source: hosted
+      path: "."
+      ref: oz-hardening
+      resolved-ref: "0610198cb5da5fdb8ccb90df0c82c096c65e0e6f"
+      url: "https://github.com/Soneso/stellar_flutter_sdk.git"
+    source: git
     version: "3.13.0"
   stream_channel:
     dependency: transitive

@@ -156,7 +156,7 @@ final class MockTransferError implements Exception {
 /// and cleanup paths is implemented; all other methods throw [UnimplementedError].
 final class FakeOZExternalSignerManager extends OZExternalSignerManager {
   FakeOZExternalSignerManager()
-      : super(networkPassphrase: 'Test SDF Network ; September 2015');
+    : super(networkPassphrase: 'Test SDF Network ; September 2015');
 
   /// Currently registered G-addresses (added via [addFromSecret]).
   final Set<String> registeredAddresses = <String>{};
@@ -257,10 +257,8 @@ final class TransferFixtures {
       'CDEMO12345678901234567890123456789012345678901234567890123456';
 
   /// A successful [OZTransactionResult].
-  static OZTransactionResult successResult({String? hash}) => OZTransactionResult(
-        success: true,
-        hash: hash ?? defaultTxHash,
-      );
+  static OZTransactionResult successResult({String? hash}) =>
+      OZTransactionResult(success: true, hash: hash ?? defaultTxHash);
 
   /// A failed [OZTransactionResult].
   static OZTransactionResult failureResult({String? errorMessage}) =>
@@ -281,7 +279,6 @@ final class TransferFixtures {
     String? credentialId,
     String? demoTokenContractId,
     bool isConnected = true,
-    bool isDeployed = true,
   }) {
     final container = ProviderContainer();
     addTearDown(container.dispose);
@@ -289,10 +286,9 @@ final class TransferFixtures {
     final activityLog = container.read(activityLogProvider.notifier);
 
     if (isConnected) {
-      demoState.setConnected(
-        contractId: contractId ?? defaultContractId,
-        credentialId: credentialId ?? defaultCredentialId,
-        isDeployed: isDeployed,
+      demoState.applyConnection(
+        contractId ?? defaultContractId,
+        credentialId ?? defaultCredentialId,
       );
       if (demoTokenContractId != null) {
         demoState.updateDemoTokenContract(demoTokenContractId);
@@ -335,11 +331,7 @@ final class TransferFixtures {
     final demoState = container.read(demoStateProvider.notifier);
     final activityLog = container.read(activityLogProvider.notifier);
 
-    demoState.setConnected(
-      contractId: defaultContractId,
-      credentialId: defaultCredentialId,
-      isDeployed: true,
-    );
+    demoState.applyConnection(defaultContractId, defaultCredentialId);
 
     final fakeManager = FakeOZExternalSignerManager();
     // Install the fake manager into a stub kit via the notifier.
@@ -418,10 +410,10 @@ final class TransferFlowWithManagerDeps {
 /// A [MainScreenFlow] that no-ops [refreshBalances] for test isolation.
 final class NoOpMainScreenFlow extends MainScreenFlow {
   NoOpMainScreenFlow()
-      : super(
-          demoState: ProviderContainer().read(demoStateProvider.notifier),
-          activityLog: ProviderContainer().read(activityLogProvider.notifier),
-        );
+    : super(
+        demoState: ProviderContainer().read(demoStateProvider.notifier),
+        activityLog: ProviderContainer().read(activityLogProvider.notifier),
+      );
 
   @override
   Future<void> refreshBalances() async {}

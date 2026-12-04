@@ -50,11 +50,7 @@ import 'multi_signer_registrar.dart';
 /// [error] carries a sanitised user-facing message on failure.
 final class ApproveResult {
   /// Constructs an approve result.
-  const ApproveResult({
-    required this.success,
-    this.hash,
-    this.error,
-  });
+  const ApproveResult({required this.success, this.hash, this.error});
 
   /// True when the underlying SDK call confirmed on-chain.
   final bool success;
@@ -200,12 +196,12 @@ final class ApproveFlow with MultiSignerRegistrar {
     required MultiSignerContractCallType multiSignerContractCall,
     required ContextRuleFlow contextRuleFlow,
     required AllowanceFetcherType allowanceFetcher,
-  })  : _demoState = demoState,
-        _activityLog = activityLog,
-        _contractCall = contractCall,
-        _multiSignerContractCall = multiSignerContractCall,
-        _contextRuleFlow = contextRuleFlow,
-        _allowanceFetcher = allowanceFetcher;
+  }) : _demoState = demoState,
+       _activityLog = activityLog,
+       _contractCall = contractCall,
+       _multiSignerContractCall = multiSignerContractCall,
+       _contextRuleFlow = contextRuleFlow,
+       _allowanceFetcher = allowanceFetcher;
 
   final DemoStateNotifier _demoState;
   final ActivityLogNotifier _activityLog;
@@ -338,10 +334,12 @@ final class ApproveFlow with MultiSignerRegistrar {
 
       final OZTransactionResult result;
       try {
-        result = await _contractCall.contractCall(
-          target: tokenContract,
-          targetFn: 'approve',
-          targetArgs: args,
+        result = await withReadableRuleErrors(
+          () => _contractCall.contractCall(
+            target: tokenContract,
+            targetFn: 'approve',
+            targetArgs: args,
+          ),
         );
       } on WebAuthnCancelled {
         _activityLog.info('Passkey authentication cancelled');
@@ -362,9 +360,7 @@ final class ApproveFlow with MultiSignerRegistrar {
       }
 
       final hash = result.hash ?? '';
-      _activityLog.success(
-        'Approve successful! Hash: $hash',
-      );
+      _activityLog.success('Approve successful! Hash: $hash');
       return ApproveResult(success: true, hash: hash);
     } finally {
       _isApproving = false;
@@ -418,11 +414,13 @@ final class ApproveFlow with MultiSignerRegistrar {
 
       final OZTransactionResult result;
       try {
-        result = await _multiSignerContractCall.multiSignerContractCall(
-          target: tokenContract,
-          targetFn: 'approve',
-          targetArgs: args,
-          selectedSigners: selectedSigners,
+        result = await withReadableRuleErrors(
+          () => _multiSignerContractCall.multiSignerContractCall(
+            target: tokenContract,
+            targetFn: 'approve',
+            targetArgs: args,
+            selectedSigners: selectedSigners,
+          ),
         );
       } on WebAuthnCancelled {
         _activityLog.info('Passkey authentication cancelled');
@@ -446,9 +444,7 @@ final class ApproveFlow with MultiSignerRegistrar {
       }
 
       final hash = result.hash ?? '';
-      _activityLog.success(
-        'Multi-signer approve successful! Hash: $hash',
-      );
+      _activityLog.success('Multi-signer approve successful! Hash: $hash');
       return ApproveResult(success: true, hash: hash);
     } finally {
       _isApproving = false;
@@ -563,7 +559,7 @@ final class ApproveFlow with MultiSignerRegistrar {
     // a non-null absolute ledger; default to 0 only as a defensive fallback.
     final absolute =
         await _contextRuleFlow.resolveAbsoluteLedger(expirationLedgerOffset) ??
-            0;
+        0;
 
     return <XdrSCVal>[
       XdrSCVal.forAddress(Address.forContractId(smartAccount).toXdr()),
@@ -646,8 +642,10 @@ final class AllowanceFetcherAdapter implements AllowanceFetcherType {
       auth: const <SorobanAuthorizationEntry>[],
     );
 
-    final sourceAccount =
-        Account.fromAccountId(DemoTokenService.adminAddress(), BigInt.zero);
+    final sourceAccount = Account.fromAccountId(
+      DemoTokenService.adminAddress(),
+      BigInt.zero,
+    );
 
     return TransactionBuilder(sourceAccount)
         .setMaxOperationFee(AbstractTransaction.MIN_BASE_FEE)

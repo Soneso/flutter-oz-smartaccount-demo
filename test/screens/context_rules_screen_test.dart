@@ -32,15 +32,13 @@ Widget _wrapWithFlow(ContextRuleFlow? flow, {bool isConnected = true}) {
   // (injected at construction) for the SDK-level isConnected check.
   return ProviderScope(
     overrides: [
-      demoStateProvider.overrideWith(() => _ConnectedDemoStateNotifier(
-            isConnected: isConnected,
-          )),
+      demoStateProvider.overrideWith(
+        () => _ConnectedDemoStateNotifier(isConnected: isConnected),
+      ),
       activityLogProvider.overrideWith(ActivityLogNotifier.new),
       contextRuleFlowProvider.overrideWithValue(flow),
     ],
-    child: MaterialApp(
-      home: ContextRulesScreen(flow: flow),
-    ),
+    child: MaterialApp(home: ContextRulesScreen(flow: flow)),
   );
 }
 
@@ -83,8 +81,9 @@ void main() {
       expect(find.text('No wallet connected'), findsOneWidget);
     });
 
-    testWidgets('shows "Connect a wallet to view context rules."',
-        (tester) async {
+    testWidgets('shows "Connect a wallet to view context rules."', (
+      tester,
+    ) async {
       await tester.pumpWidget(_wrapWithFlow(null, isConnected: false));
       await tester.pump();
 
@@ -127,11 +126,7 @@ void main() {
       addTearDown(container.dispose);
       final demoStateNotifier = container.read(demoStateProvider.notifier);
       final activityLog = container.read(activityLogProvider.notifier);
-      demoStateNotifier.setConnected(
-        contractId: fixtureContractId,
-        credentialId: fixtureCredentialId,
-        isDeployed: true,
-      );
+      demoStateNotifier.applyConnection(fixtureContractId, fixtureCredentialId);
       final flow = ContextRuleFlow(
         demoState: demoStateNotifier,
         activityLog: activityLog,
@@ -168,10 +163,7 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      expect(
-        find.textContaining('default configuration'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('default configuration'), findsOneWidget);
     });
   });
 
@@ -291,7 +283,9 @@ void main() {
       expect(find.text('Last Rule'), findsOneWidget);
     });
 
-    testWidgets('shows "Remove Rule" when multiple rules exist', (tester) async {
+    testWidgets('shows "Remove Rule" when multiple rules exist', (
+      tester,
+    ) async {
       final mgr = MockContextRuleFlowManager()
         ..rules = [makeRule(), makeRule(id: 2)];
       final flow = _makeFlow(manager: mgr);
@@ -308,9 +302,10 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('ContextRulesScreen — error card', () {
-    testWidgets('shows error card when listContextRules throws', (tester) async {
-      final mgr = MockContextRuleFlowManager()
-        ..listError = MockNetworkError();
+    testWidgets('shows error card when listContextRules throws', (
+      tester,
+    ) async {
+      final mgr = MockContextRuleFlowManager()..listError = MockNetworkError();
       final flow = _makeFlow(manager: mgr);
       await tester.pumpWidget(_wrapWithFlow(flow));
       await tester.pump();
@@ -336,8 +331,9 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('ContextRulesScreen — Add Rule action', () {
-    testWidgets('renders the "+ Add Rule" button in the action row',
-        (tester) async {
+    testWidgets('renders the "+ Add Rule" button in the action row', (
+      tester,
+    ) async {
       final mgr = MockContextRuleFlowManager()..rules = [];
       final flow = _makeFlow(manager: mgr);
       await tester.pumpWidget(_wrapWithFlow(flow));
@@ -353,8 +349,9 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('ContextRulesScreen — screens-never-call-SDK', () {
-    testWidgets('accepts a ContextRuleFlow; does not accept a raw manager',
-        (tester) async {
+    testWidgets('accepts a ContextRuleFlow; does not accept a raw manager', (
+      tester,
+    ) async {
       // This test compiles only if ContextRulesScreen.flow is typed as
       // ContextRuleFlow?. Passing a MockContextRuleFlowManager directly would
       // be a compile error, which is the enforcement mechanism.
@@ -379,7 +376,7 @@ void main() {
 /// synchronously so the widget tree sees the correct guard state on first build.
 final class _ConnectedDemoStateNotifier extends DemoStateNotifier {
   _ConnectedDemoStateNotifier({required bool isConnected})
-      : _startConnected = isConnected;
+    : _startConnected = isConnected;
 
   final bool _startConnected;
 
@@ -388,7 +385,6 @@ final class _ConnectedDemoStateNotifier extends DemoStateNotifier {
     if (_startConnected) {
       return const WalletConnectionState(
         isConnected: true,
-        isDeployed: true,
         contractId: fixtureContractId,
         credentialId: fixtureCredentialId,
       );
@@ -435,32 +431,28 @@ final class _StallingMockManager implements ContextRuleFlowManagerType {
     required int ruleId,
     required String name,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      Completer<OZTransactionResult>().future;
+  }) => Completer<OZTransactionResult>().future;
 
   @override
   Future<OZTransactionResult> removeSignerFromRule({
     required int ruleId,
     required int signerId,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      Completer<OZTransactionResult>().future;
+  }) => Completer<OZTransactionResult>().future;
 
   @override
   Future<OZTransactionResult> addDelegatedSignerToRule({
     required int ruleId,
     required String address,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      Completer<OZTransactionResult>().future;
+  }) => Completer<OZTransactionResult>().future;
 
   @override
   Future<OZTransactionResult> addEd25519SignerToRule({
     required int ruleId,
     required Uint8List publicKey,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      Completer<OZTransactionResult>().future;
+  }) => Completer<OZTransactionResult>().future;
 
   @override
   Future<OZTransactionResult> addPasskeySignerToRule({
@@ -468,16 +460,14 @@ final class _StallingMockManager implements ContextRuleFlowManagerType {
     required Uint8List publicKey,
     required Uint8List credentialId,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      Completer<OZTransactionResult>().future;
+  }) => Completer<OZTransactionResult>().future;
 
   @override
   Future<OZTransactionResult> removePolicyFromRule({
     required int ruleId,
     required int policyId,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      Completer<OZTransactionResult>().future;
+  }) => Completer<OZTransactionResult>().future;
 
   @override
   Future<OZTransactionResult> addSimpleThresholdToRule({
@@ -485,8 +475,7 @@ final class _StallingMockManager implements ContextRuleFlowManagerType {
     required String policyAddress,
     required int threshold,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      Completer<OZTransactionResult>().future;
+  }) => Completer<OZTransactionResult>().future;
 
   @override
   Future<OZTransactionResult> addWeightedThresholdToRule({
@@ -495,8 +484,7 @@ final class _StallingMockManager implements ContextRuleFlowManagerType {
     required List<PolicyWeightedEntry> entries,
     required int threshold,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      Completer<OZTransactionResult>().future;
+  }) => Completer<OZTransactionResult>().future;
 
   @override
   Future<OZTransactionResult> addSpendingLimitToRule({
@@ -506,16 +494,14 @@ final class _StallingMockManager implements ContextRuleFlowManagerType {
     required int decimals,
     required int periodLedgers,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      Completer<OZTransactionResult>().future;
+  }) => Completer<OZTransactionResult>().future;
 
   @override
   Future<OZTransactionResult> updateContextRuleValidUntil({
     required int ruleId,
     int? validUntil,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      Completer<OZTransactionResult>().future;
+  }) => Completer<OZTransactionResult>().future;
 
   @override
   Future<OZTransactionResult> setPolicyThreshold({
@@ -523,6 +509,5 @@ final class _StallingMockManager implements ContextRuleFlowManagerType {
     required String policyAddress,
     required int newThreshold,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      Completer<OZTransactionResult>().future;
+  }) => Completer<OZTransactionResult>().future;
 }

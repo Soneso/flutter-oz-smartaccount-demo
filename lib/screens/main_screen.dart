@@ -6,10 +6,9 @@
 ///
 /// State branches:
 /// - Not Connected: placeholder with [Create Wallet] and [Connect Wallet] CTAs.
-/// - Connected + Not Deployed: [WalletStatusCard] with an embedded undeployed
-///   warning; no balance section, no navigation grid.
-/// - Connected + Deployed: full [WalletStatusCard] with balances, navigation
-///   grid, and the outlined [Disconnect] button.
+/// - Connected: full [WalletStatusCard] with balances, navigation grid, and
+///   the outlined [Disconnect] button. The kit connects only after confirmed
+///   deployment and accepted-code verification.
 library;
 
 import 'dart:async';
@@ -40,8 +39,8 @@ import '../widgets/wallet_status_card.dart';
 /// guards re-entrancy internally so re-mounts do not build a second kit.
 ///
 /// Pull-to-refresh:
-/// When the wallet is connected and deployed, pulling down the scroll view
-/// calls [MainScreenFlow.refreshBalances].
+/// When a wallet is connected, pulling down the scroll view calls
+/// [MainScreenFlow.refreshBalances] and refreshes the pending-escalation count.
 ///
 /// Screens-never-call-SDK rule:
 /// This screen interacts only with [MainScreenFlow], [DemoStateNotifier], and
@@ -122,14 +121,14 @@ class _MainScreenState extends ConsumerState<MainScreen> {
   Widget build(BuildContext context) {
     final connectionState = ref.watch(demoStateProvider);
 
-    // Drive the inbox bell badge from the connection state: the inbox is scoped
-    // to the connected smart account, so refresh the count when an account
-    // connects (or changes) and reset it to zero on disconnect.
-    ref.listen<String?>(
-      demoStateProvider.select((s) => s.contractId),
+    // Drive the inbox bell badge refresh when a wallet connects or switches;
+    // reset on contract change/disconnect is already handled immediately by
+    // PendingRequestCountNotifier independently of dashboard mounting.
+    ref.listen<ConnectionScope>(
+      demoStateProvider.select((s) => s.connectionScope),
       (previous, next) {
         final notifier = ref.read(pendingRequestCountProvider.notifier);
-        if (next == null) {
+        if (next.contractId == null) {
           notifier.reset();
         } else {
           unawaited(notifier.refresh());
@@ -171,11 +170,8 @@ class _MainScreenState extends ConsumerState<MainScreen> {
           Text(
             'Testnet',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context)
-                      .colorScheme
-                      .onPrimary
-                      .withAlpha(200),
-                ),
+              color: Theme.of(context).colorScheme.onPrimary.withAlpha(200),
+            ),
           ),
         ],
       ),
@@ -187,10 +183,7 @@ class _MainScreenState extends ConsumerState<MainScreen> {
     );
   }
 
-  List<Widget> _buildBody(
-    BuildContext context,
-    WalletConnectionState state,
-  ) {
+  List<Widget> _buildBody(BuildContext context, WalletConnectionState state) {
     if (!state.isConnected) {
       return _buildNotConnectedBranch(context);
     }
@@ -199,12 +192,6 @@ class _MainScreenState extends ConsumerState<MainScreen> {
       WalletStatusCard(
         onRefresh: _flow.refreshBalances,
         onDisconnect: _flow.disconnect,
-        onDeployNow: () {
-          final credentialId = state.credentialId ?? '';
-          return _flow.deployPendingAndProvision(
-            credentialId: credentialId,
-          );
-        },
       ),
       const SizedBox(height: 12),
       const ActivityLogCard(),
@@ -268,14 +255,14 @@ class _ApprovalInboxBell extends ConsumerWidget {
         ? 'Approval inbox ($count pending)'
         : 'Approval inbox';
     final icon = Icon(
-      count > 0 ? Icons.notifications_active_outlined : Icons.notifications_none,
+      count > 0
+          ? Icons.notifications_active_outlined
+          : Icons.notifications_none,
     );
     return IconButton(
       tooltip: tooltip,
       onPressed: () => context.push(AppRoutes.approvalInbox),
-      icon: count > 0
-          ? Badge.count(count: count, child: icon)
-          : icon,
+      icon: count > 0 ? Badge.count(count: count, child: icon) : icon,
     );
   }
 }
@@ -289,9 +276,18 @@ class _ThemeModeToggle extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final mode = ref.watch(themeModeProvider);
     final (icon, tooltip) = switch (mode) {
-      ThemeMode.light => (Icons.light_mode_outlined, 'Light mode (tap for dark)'),
-      ThemeMode.dark => (Icons.dark_mode_outlined, 'Dark mode (tap for system)'),
-      ThemeMode.system => (Icons.brightness_auto_outlined, 'System theme (tap for light)'),
+      ThemeMode.light => (
+        Icons.light_mode_outlined,
+        'Light mode (tap for dark)',
+      ),
+      ThemeMode.dark => (
+        Icons.dark_mode_outlined,
+        'Dark mode (tap for system)',
+      ),
+      ThemeMode.system => (
+        Icons.brightness_auto_outlined,
+        'System theme (tap for light)',
+      ),
     };
     return IconButton(
       icon: Icon(icon),

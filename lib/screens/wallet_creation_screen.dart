@@ -79,8 +79,7 @@ class WalletCreationScreen extends ConsumerStatefulWidget {
       _WalletCreationScreenState();
 }
 
-class _WalletCreationScreenState
-    extends ConsumerState<WalletCreationScreen> {
+class _WalletCreationScreenState extends ConsumerState<WalletCreationScreen> {
   // ---- Form state ----
   final _usernameController = TextEditingController();
 
@@ -112,8 +111,14 @@ class _WalletCreationScreenState
   /// Friendly inline status shown for user-cancellation events (not an error).
   String? _cancelledMessage;
 
-  /// Non-null after a successful creation. Drives the result-card branch.
+  /// Non-null after creation completes or confirms deployment before a later
+  /// failure. Drives the result-card branch.
   WalletCreationResult? _createResult;
+
+  /// True when this creation attempt's contract deployed without a later
+  /// failure, either directly via a transaction hash from `createWallet` or
+  /// via this card's own successful Deploy Now.
+  bool _deployedSuccessfully = false;
 
   // -------------------------------------------------------------------------
   // Lifecycle
@@ -137,7 +142,9 @@ class _WalletCreationScreenState
   /// Avoids a spurious [setState] when there is nothing to clear (e.g. on the
   /// first keystroke after the field starts empty with no active banner).
   void _clearBannersIfNeeded() {
-    if (_errorMessage != null || _cancelledMessage != null || _errorGuidance != null) {
+    if (_errorMessage != null ||
+        _cancelledMessage != null ||
+        _errorGuidance != null) {
       setState(() {
         _errorMessage = null;
         _errorGuidance = null;
@@ -212,18 +219,21 @@ class _WalletCreationScreenState
             Text(
               'Wallet Creation',
               style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: colorScheme.onSurface,
-                  ),
+                fontWeight: FontWeight.w700,
+                color: colorScheme.onSurface,
+              ),
             ),
             const SizedBox(height: 8),
             Text(
-              'Creating a wallet will register a passkey with your device '
-              'and deploy a smart account contract to the Stellar network. '
-              'The passkey is used to authenticate and sign transactions.',
+              'Creating a wallet registers a passkey with your device and '
+              'deploys a smart account contract to the Stellar network. '
+              'With auto-deploy disabled, creation registers the passkey and '
+              'signs deployment without submitting or connecting; deploy '
+              'later from the creation result or Connect Wallet -> Pending '
+              'Deployments.',
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
+                color: colorScheme.onSurfaceVariant,
+              ),
             ),
           ],
         ),
@@ -258,14 +268,15 @@ class _WalletCreationScreenState
               title: 'Auto-deploy after passkey registration',
               description:
                   'Submit the deployment transaction immediately after passkey '
-                  'creation. Disable to deploy later from the Connect Wallet '
-                  'screen.',
+                  'creation. Disable to sign without submitting or connecting, '
+                  'then deploy from the creation result or Connect Wallet -> '
+                  'Pending Deployments.',
               semanticsLabel: 'Auto-deploy after passkey registration',
               semanticsHint: _autoSubmit
                   ? 'On. The contract will be deployed immediately after passkey '
-                      'creation.'
-                  : 'Off. The deploy transaction will be prepared but not '
-                      'submitted.',
+                        'creation.'
+                  : 'Off. The passkey is registered and deployment is signed '
+                        'without submitting or connecting.',
               value: _autoSubmit,
               onChanged: (v) => setState(() => _autoSubmit = v),
             ),
@@ -297,25 +308,22 @@ class _WalletCreationScreenState
               children: [
                 Text(
                   title,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w500,
-                      ),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w500),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   description,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),
           ),
           const SizedBox(width: 8),
-          Switch(
-            value: value,
-            onChanged: onChanged,
-          ),
+          Switch(value: value, onChanged: onChanged),
         ],
       ),
     );
@@ -388,10 +396,7 @@ class _WalletCreationScreenState
             color: Theme.of(context).colorScheme.surfaceContainerHighest,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: Theme.of(context)
-                  .colorScheme
-                  .onSurface
-                  .withAlpha(51),
+              color: Theme.of(context).colorScheme.onSurface.withAlpha(51),
             ),
           ),
           child: Row(
@@ -422,7 +427,10 @@ class _WalletCreationScreenState
 
   Widget _buildCreateButton() {
     return Semantics(
-      hint: 'Starts the passkey registration and smart account deployment.',
+      hint: _autoSubmit
+          ? 'Starts passkey registration and smart account deployment.'
+          : 'Registers a passkey and signs deployment without submitting or '
+                'connecting.',
       child: LoadingButton(
         label: 'Create Wallet',
         loadingProgress: _creationProgress,
@@ -432,7 +440,7 @@ class _WalletCreationScreenState
   }
 
   Widget _buildResultCard(BuildContext context, WalletCreationResult result) {
-    if (result.isDeployed) {
+    if (_deployedSuccessfully) {
       return DeployedResultCard(
         result: result,
         onGoToMainScreen: () => context.go(AppRoutes.main),
@@ -442,21 +450,35 @@ class _WalletCreationScreenState
         widget.mainScreenFlow ?? ref.read(mainScreenFlowProvider);
     return UndeployedResultCard(
       result: result,
-      onDeployNow: () => mainFlow.deployPendingAndProvision(
+      onDeployNow: (onProgress) => mainFlow.deployPendingAndProvision(
         credentialId: result.credentialId,
+        onProgress: onProgress,
       ),
       onGoToMainScreen: () => context.go(AppRoutes.main),
-      onDeploySucceeded: () {
-        final state = ref.read(demoStateProvider);
+      onDeploySucceeded: (deployResult) {
         final updated = WalletCreationResult(
           contractAddress: result.contractAddress,
           credentialId: result.credentialId,
-          isDeployed: true,
-          xlmBalance: state.xlmBalance,
-          demoTokenBalance: state.demoTokenBalance,
+          xlmBalance: deployResult.xlmBalance,
+          demoTokenBalance: deployResult.demoTokenBalance,
           transactionHash: result.transactionHash,
         );
-        setState(() => _createResult = updated);
+        setState(() {
+          _createResult = updated;
+          _deployedSuccessfully = true;
+        });
+      },
+      onDeploymentConfirmedError: (laterStepError) {
+        final updated = WalletCreationResult(
+          contractAddress: result.contractAddress,
+          credentialId: result.credentialId,
+          xlmBalance: '0.0',
+          laterStepError: laterStepError,
+        );
+        setState(() {
+          _createResult = updated;
+          _deployedSuccessfully = false;
+        });
       },
     );
   }
@@ -476,6 +498,7 @@ class _WalletCreationScreenState
       _errorGuidance = null;
       _cancelledMessage = null;
       _creationProgress = null;
+      _deployedSuccessfully = false;
       _isCreating = true;
     });
 
@@ -501,6 +524,8 @@ class _WalletCreationScreenState
       if (mounted) {
         setState(() {
           _createResult = result;
+          _deployedSuccessfully =
+              result.laterStepError == null && result.transactionHash != null;
           _creationProgress = null;
           _isCreating = false;
         });
@@ -574,9 +599,10 @@ class _WalletCreationScreenState
     if (ops == null) return null;
 
     // Read the shared DEMO token service from the provider so the auto-deploy
-    // path and the main-screen Deploy Now path operate on the same instance.
-    // Mint is attempted internally when autoSubmit is true; mint failure is
-    // non-fatal and does not surface to the screen as an error.
+    // path and both pending-deploy paths (creation result and Connect Wallet
+    // -> Pending Deployments) operate on the same instance. Mint is attempted
+    // internally when autoSubmit is true; mint failure is non-fatal and does
+    // not surface to the screen as an error.
     final tokenService = ref.read(demoTokenServiceProvider);
 
     return WalletCreationFlow(

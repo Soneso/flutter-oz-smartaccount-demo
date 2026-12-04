@@ -1,11 +1,11 @@
 /// Riverpod provider for the shared [DemoTokenService] adapter.
 ///
-/// Both [MainScreenFlow] (Deploy Now path) and the [WalletCreationFlow]
-/// factory in [WalletCreationScreen] read this provider so they share a
-/// single [DemoTokenService] instance. Sharing keeps the deterministic
-/// admin keypair and the cached deployed-contract id consistent across the
-/// two entry points instead of two independent service instances racing on
-/// the same on-chain contract.
+/// Both [MainScreenFlow] (creation-result and pending-deployment deploy paths)
+/// and the [WalletCreationFlow] factory in [WalletCreationScreen] read this
+/// provider so they share a single [DemoTokenService] instance. Sharing keeps
+/// the deterministic admin keypair and the cached deployed-contract id
+/// consistent across entry points instead of independent service instances
+/// racing on the same on-chain contract.
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -32,7 +32,8 @@ final demoTokenServiceProvider = Provider<DemoTokenServiceType>((ref) {
 /// field default) always have a concrete address without reaching into the
 /// SDK-wrapping [DemoTokenService] from the UI layer.
 final demoTokenAddressProvider = Provider<String>((ref) {
-  final deployed =
-      ref.watch(demoStateProvider.select((s) => s.demoTokenContractId));
+  final deployed = ref.watch(
+    demoStateProvider.select((s) => s.demoTokenContractId),
+  );
   return deployed ?? DemoTokenService.deriveContractAddress();
 });

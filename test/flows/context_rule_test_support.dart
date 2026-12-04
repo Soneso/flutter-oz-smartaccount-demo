@@ -24,8 +24,7 @@ import 'transfer_test_support.dart' show FakeOZExternalSignerManager;
 // ---------------------------------------------------------------------------
 
 /// Configurable mock for [ContextRuleFlowManagerType].
-final class MockContextRuleFlowManager
-    implements ContextRuleFlowManagerType {
+final class MockContextRuleFlowManager implements ContextRuleFlowManagerType {
   List<OZParsedContextRule> rules = const <OZParsedContextRule>[];
   Object? listError;
   Object? removeError;
@@ -123,7 +122,8 @@ final class MockContextRuleFlowManager
   /// Tests configure either an [editResult] or an [editError] per
   /// operation; when neither is set, the per-op method throws a
   /// [StateError] so configuration gaps surface loudly.
-  final Map<String, OZTransactionResult> editResults = <String, OZTransactionResult>{};
+  final Map<String, OZTransactionResult> editResults =
+      <String, OZTransactionResult>{};
   final Map<String, Object> editErrors = <String, Object>{};
 
   /// Per-operation call counters keyed by the same operation names as
@@ -156,48 +156,44 @@ final class MockContextRuleFlowManager
     required int ruleId,
     required String name,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _runEditOp('updateName', <String, Object?>{
-        'ruleId': ruleId,
-        'name': name,
-        'selectedSigners': selectedSigners,
-      });
+  }) => _runEditOp('updateName', <String, Object?>{
+    'ruleId': ruleId,
+    'name': name,
+    'selectedSigners': selectedSigners,
+  });
 
   @override
   Future<OZTransactionResult> removeSignerFromRule({
     required int ruleId,
     required int signerId,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _runEditOp('removeSigner', <String, Object?>{
-        'ruleId': ruleId,
-        'signerId': signerId,
-        'selectedSigners': selectedSigners,
-      });
+  }) => _runEditOp('removeSigner', <String, Object?>{
+    'ruleId': ruleId,
+    'signerId': signerId,
+    'selectedSigners': selectedSigners,
+  });
 
   @override
   Future<OZTransactionResult> addDelegatedSignerToRule({
     required int ruleId,
     required String address,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _runEditOp('addDelegated', <String, Object?>{
-        'ruleId': ruleId,
-        'address': address,
-        'selectedSigners': selectedSigners,
-      });
+  }) => _runEditOp('addDelegated', <String, Object?>{
+    'ruleId': ruleId,
+    'address': address,
+    'selectedSigners': selectedSigners,
+  });
 
   @override
   Future<OZTransactionResult> addEd25519SignerToRule({
     required int ruleId,
     required Uint8List publicKey,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _runEditOp('addEd25519', <String, Object?>{
-        'ruleId': ruleId,
-        'publicKey': publicKey,
-        'selectedSigners': selectedSigners,
-      });
+  }) => _runEditOp('addEd25519', <String, Object?>{
+    'ruleId': ruleId,
+    'publicKey': publicKey,
+    'selectedSigners': selectedSigners,
+  });
 
   @override
   Future<OZTransactionResult> addPasskeySignerToRule({
@@ -205,25 +201,23 @@ final class MockContextRuleFlowManager
     required Uint8List publicKey,
     required Uint8List credentialId,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _runEditOp('addPasskey', <String, Object?>{
-        'ruleId': ruleId,
-        'publicKey': publicKey,
-        'credentialId': credentialId,
-        'selectedSigners': selectedSigners,
-      });
+  }) => _runEditOp('addPasskey', <String, Object?>{
+    'ruleId': ruleId,
+    'publicKey': publicKey,
+    'credentialId': credentialId,
+    'selectedSigners': selectedSigners,
+  });
 
   @override
   Future<OZTransactionResult> removePolicyFromRule({
     required int ruleId,
     required int policyId,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _runEditOp('removePolicy', <String, Object?>{
-        'ruleId': ruleId,
-        'policyId': policyId,
-        'selectedSigners': selectedSigners,
-      });
+  }) => _runEditOp('removePolicy', <String, Object?>{
+    'ruleId': ruleId,
+    'policyId': policyId,
+    'selectedSigners': selectedSigners,
+  });
 
   @override
   Future<OZTransactionResult> addSimpleThresholdToRule({
@@ -231,13 +225,12 @@ final class MockContextRuleFlowManager
     required String policyAddress,
     required int threshold,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _runEditOp('addSimpleThreshold', <String, Object?>{
-        'ruleId': ruleId,
-        'policyAddress': policyAddress,
-        'threshold': threshold,
-        'selectedSigners': selectedSigners,
-      });
+  }) => _runEditOp('addSimpleThreshold', <String, Object?>{
+    'ruleId': ruleId,
+    'policyAddress': policyAddress,
+    'threshold': threshold,
+    'selectedSigners': selectedSigners,
+  });
 
   @override
   Future<OZTransactionResult> addWeightedThresholdToRule({
@@ -246,14 +239,13 @@ final class MockContextRuleFlowManager
     required List<PolicyWeightedEntry> entries,
     required int threshold,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _runEditOp('addWeightedThreshold', <String, Object?>{
-        'ruleId': ruleId,
-        'policyAddress': policyAddress,
-        'entries': entries,
-        'threshold': threshold,
-        'selectedSigners': selectedSigners,
-      });
+  }) => _runEditOp('addWeightedThreshold', <String, Object?>{
+    'ruleId': ruleId,
+    'policyAddress': policyAddress,
+    'entries': entries,
+    'threshold': threshold,
+    'selectedSigners': selectedSigners,
+  });
 
   @override
   Future<OZTransactionResult> addSpendingLimitToRule({
@@ -263,27 +255,25 @@ final class MockContextRuleFlowManager
     required int decimals,
     required int periodLedgers,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _runEditOp('addSpendingLimit', <String, Object?>{
-        'ruleId': ruleId,
-        'policyAddress': policyAddress,
-        'amount': amount,
-        'decimals': decimals,
-        'periodLedgers': periodLedgers,
-        'selectedSigners': selectedSigners,
-      });
+  }) => _runEditOp('addSpendingLimit', <String, Object?>{
+    'ruleId': ruleId,
+    'policyAddress': policyAddress,
+    'amount': amount,
+    'decimals': decimals,
+    'periodLedgers': periodLedgers,
+    'selectedSigners': selectedSigners,
+  });
 
   @override
   Future<OZTransactionResult> updateContextRuleValidUntil({
     required int ruleId,
     int? validUntil,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _runEditOp('updateValidUntil', <String, Object?>{
-        'ruleId': ruleId,
-        'validUntil': validUntil,
-        'selectedSigners': selectedSigners,
-      });
+  }) => _runEditOp('updateValidUntil', <String, Object?>{
+    'ruleId': ruleId,
+    'validUntil': validUntil,
+    'selectedSigners': selectedSigners,
+  });
 
   @override
   Future<OZTransactionResult> setPolicyThreshold({
@@ -291,13 +281,12 @@ final class MockContextRuleFlowManager
     required String policyAddress,
     required int newThreshold,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
-  }) =>
-      _runEditOp('setPolicyThreshold', <String, Object?>{
-        'ruleId': ruleId,
-        'policyAddress': policyAddress,
-        'newThreshold': newThreshold,
-        'selectedSigners': selectedSigners,
-      });
+  }) => _runEditOp('setPolicyThreshold', <String, Object?>{
+    'ruleId': ruleId,
+    'policyAddress': policyAddress,
+    'newThreshold': newThreshold,
+    'selectedSigners': selectedSigners,
+  });
 }
 
 /// Record of a single per-op edit call captured by [MockContextRuleFlowManager].
@@ -402,10 +391,7 @@ final class MockBuilderEnvironment
 /// Minimal [WebAuthnProvider] for builder-flow tests. Only the [register]
 /// path is exercised; [authenticate] throws to surface unexpected calls.
 final class MockWebAuthnProvider implements WebAuthnProvider {
-  MockWebAuthnProvider({
-    this.registerResult,
-    this.registerError,
-  });
+  MockWebAuthnProvider({this.registerResult, this.registerError});
 
   WebAuthnRegistrationResult? registerResult;
   Object? registerError;
@@ -483,13 +469,12 @@ const String fixtureDelegatedAddress2 =
     'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 
 /// A successful [OZTransactionResult].
-OZTransactionResult successResult({String? hash}) => OZTransactionResult(
-      success: true,
-      hash: hash ?? 'deadbeef' * 8,
-    );
+OZTransactionResult successResult({String? hash}) =>
+    OZTransactionResult(success: true, hash: hash ?? 'deadbeef' * 8);
 
 /// A failed [OZTransactionResult].
-OZTransactionResult failureResult({String? errorMessage}) => OZTransactionResult(
+OZTransactionResult failureResult({String? errorMessage}) =>
+    OZTransactionResult(
       success: false,
       error: errorMessage ?? 'Rule removal failed on-chain.',
     );
@@ -578,8 +563,9 @@ OZParsedContextRule makeCallContractRule({
 }) {
   return OZParsedContextRule(
     id: id,
-    contextType:
-        OZContextRuleTypeCallContract(contractAddress ?? fixtureContractId),
+    contextType: OZContextRuleTypeCallContract(
+      contractAddress ?? fixtureContractId,
+    ),
     name: name,
     signers: [OZDelegatedSigner(fixtureDelegatedAddress1)],
     signerIds: const [1],
@@ -628,7 +614,6 @@ final class ContextRuleFixtures {
     String? contractId,
     String? credentialId,
     bool isConnected = true,
-    bool isDeployed = true,
     MockBuilderEnvironment? environment,
     Random? secureRandom,
   }) {
@@ -639,10 +624,9 @@ final class ContextRuleFixtures {
     final activityLog = container.read(activityLogProvider.notifier);
 
     if (isConnected) {
-      demoState.setConnected(
-        contractId: contractId ?? fixtureContractId,
-        credentialId: credentialId ?? fixtureCredentialId,
-        isDeployed: isDeployed,
+      demoState.applyConnection(
+        contractId ?? fixtureContractId,
+        credentialId ?? fixtureCredentialId,
       );
     }
 
@@ -688,20 +672,20 @@ final class ContextRuleFixtures {
 
   /// Returns a [SignerInfo] that represents the connected passkey.
   static SignerInfo connectedPasskeySigner() => const SignerInfo(
-        displayLabel: 'Connected Passkey',
-        address: '',
-        kind: SignerKind.passkey,
-        isConnectedCredential: true,
-        credentialId: fixtureCredentialId,
-      );
+    displayLabel: 'Connected Passkey',
+    address: '',
+    kind: SignerKind.passkey,
+    isConnectedCredential: true,
+    credentialId: fixtureCredentialId,
+  );
 
   /// Returns a [SignerInfo] that represents a delegated G-address signer.
   static SignerInfo delegatedSigner({String? address}) => SignerInfo(
-        displayLabel: address ?? fixtureDelegatedAddress1,
-        address: address ?? fixtureDelegatedAddress1,
-        kind: SignerKind.delegated,
-        isConnectedCredential: false,
-      );
+    displayLabel: address ?? fixtureDelegatedAddress1,
+    address: address ?? fixtureDelegatedAddress1,
+    kind: SignerKind.delegated,
+    isConnectedCredential: false,
+  );
 
   /// Builds a [ContextRuleFlow] wired with a [FakeOZExternalSignerManager].
   ///
@@ -716,11 +700,7 @@ final class ContextRuleFixtures {
     final demoState = container.read(demoStateProvider.notifier);
     final activityLog = container.read(activityLogProvider.notifier);
 
-    demoState.setConnected(
-      contractId: fixtureContractId,
-      credentialId: fixtureCredentialId,
-      isDeployed: true,
-    );
+    demoState.applyConnection(fixtureContractId, fixtureCredentialId);
 
     final fakeManager = FakeOZExternalSignerManager();
     demoState.injectFakeExternalSigners(fakeManager);

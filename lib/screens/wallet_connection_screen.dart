@@ -49,21 +49,16 @@ import '../widgets/styled_text_field.dart';
 ///
 /// State:
 /// - [_activeSection] tracks which section is in-flight (only one at a time).
-/// - When a section is in-flight, all other section buttons are disabled.
-/// - All buttons are disabled when no kit is present.
-///
-/// Dependencies:
-/// [WalletConnectionFlow] is injected via the constructor so widget tests can
-/// substitute mocks. In production the flow is resolved from the active kit.
+/// - Every handler checks and sets [_activeSection] synchronously before
+///   async work, including reserving it before opening the delete dialog.
+/// - Contract-picker finalization continues its owning section rather than
+///   being rejected as an unrelated action.
 class WalletConnectionScreen extends ConsumerStatefulWidget {
   /// Creates a [WalletConnectionScreen].
   ///
   /// [flow] is the optional injected flow. When null (production), the screen
   /// resolves a flow from the active kit at action time.
-  const WalletConnectionScreen({
-    this.flow,
-    super.key,
-  });
+  const WalletConnectionScreen({this.flow, super.key});
 
   /// Optional injected [WalletConnectionFlow] for testing.
   final WalletConnectionFlow? flow;
@@ -97,8 +92,11 @@ class _WalletConnectionScreenState
   /// Per-credential deployment error keyed by credentialId.
   final Map<String, String> _pendingErrors = {};
 
-  /// credentialId currently being deployed (for per-card spinner).
+  /// Credential ID currently being deployed (for per-card spinner & progress).
   String? _deployingCredentialId;
+
+  /// Dynamic phase text for the currently deploying pending row.
+  String? _deployProgress;
 
   // -------------------------------------------------------------------------
   // Lifecycle
@@ -108,7 +106,9 @@ class _WalletConnectionScreenState
   void initState() {
     super.initState();
     _addressController.addListener(_onAddressChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _loadPendingCredentials());
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _loadPendingCredentials(),
+    );
   }
 
   @override
@@ -123,8 +123,6 @@ class _WalletConnectionScreenState
     final err = v.isNotEmpty && !isValidContractAddress(v)
         ? 'Must be a valid Stellar contract address (C...)'
         : null;
-    // Always rebuild so that the Section C Connect button's enabled state
-    // (which reads _addressController.text directly) reflects the current value.
     setState(() => _addressFieldError = err);
   }
 
@@ -134,12 +132,15 @@ class _WalletConnectionScreenState
 
   @override
   Widget build(BuildContext context) {
-    // When a flow is injected (test mode), treat the kit as present so all
-    // buttons are interactive regardless of DemoState.kit.
-    // Watch isConnected so the UI rebuilds when the connection state changes.
-    // Kit presence is checked via the notifier (kit is a plain field, not
-    // part of the observable WalletConnectionState slice).
-    final isConnected = ref.watch(demoStateProvider.select((s) => s.isConnected));
+    // Observe both connection presence and credential identity so a
+    // wallet-to-wallet transition updates pending-row retry visibility even
+    // when isConnected stays true.
+    final isConnected = ref.watch(
+      demoStateProvider.select((s) => s.isConnected),
+    );
+    final connectedCredentialId = ref.watch(
+      demoStateProvider.select((s) => s.credentialId),
+    );
     final kitPresent =
         widget.flow != null ||
         isConnected ||
@@ -165,7 +166,11 @@ class _WalletConnectionScreenState
             _buildSectionC(context, kitPresent: kitPresent),
             if (_pendingCredentials.isNotEmpty) ...[
               const SizedBox(height: 16),
-              _buildSectionD(context, kitPresent: kitPresent),
+              _buildSectionD(
+                context,
+                kitPresent: kitPresent,
+                connectedCredentialId: connectedCredentialId,
+              ),
             ],
             const SizedBox(height: 40),
           ],
@@ -185,8 +190,9 @@ class _WalletConnectionScreenState
       title: 'Auto Connect',
       description:
           'Restores the last connected session if available. If no session '
-          'exists, triggers passkey authentication and tries to resolve the '
-          'contract address automatically via indexer.',
+          'exists, triggers passkey authentication and resolves the contract '
+          'address. Every connect, including restore, verifies deployment and '
+          'accepted code.',
       children: [
         const SizedBox(height: 12),
         Semantics(
@@ -198,6 +204,7 @@ class _WalletConnectionScreenState
             label: 'Auto Connect',
             loadingLabel: 'Connecting...',
             enabled: !disabled,
+            isLoading: _activeSection == ConnectionSection.auto,
             action: _handleAutoConnect,
           ),
         ),
@@ -224,7 +231,8 @@ class _WalletConnectionScreenState
       title: 'Connect via Indexer',
       description:
           'Authenticates with a passkey, then uses the indexer service to '
-          'look up the smart account contract associated with that credential.',
+          'look up the smart account contract associated with that credential. '
+          'Verifies deployment and accepted code before connecting.',
       children: [
         const SizedBox(height: 12),
         Semantics(
@@ -236,6 +244,7 @@ class _WalletConnectionScreenState
             label: 'Connect via Indexer',
             loadingLabel: 'Connecting...',
             enabled: !disabled,
+            isLoading: _activeSection == ConnectionSection.indexer,
             action: _handleConnectViaIndexer,
           ),
         ),
@@ -265,8 +274,9 @@ class _WalletConnectionScreenState
       title: 'Connect with Address',
       description:
           'Connect to a smart account using a known contract address. '
-          'Authenticates with a passkey that is registered as a signer on '
-          'the contract. Use this to reconnect with a recovery signer.',
+          'Authenticates with a passkey registered as a signer on the '
+          'contract, and verifies deployment and accepted code. Use this to '
+          'reconnect with a recovery signer.',
       children: [
         const SizedBox(height: 12),
         StyledTextField(
@@ -288,6 +298,7 @@ class _WalletConnectionScreenState
             label: 'Connect',
             loadingLabel: 'Connecting...',
             enabled: !connectDisabled,
+            isLoading: _activeSection == ConnectionSection.address,
             action: _handleConnectWithAddress,
           ),
         ),
@@ -307,26 +318,38 @@ class _WalletConnectionScreenState
   // Section D: Pending Deployments
   // -------------------------------------------------------------------------
 
-  Widget _buildSectionD(BuildContext context, {required bool kitPresent}) {
+  Widget _buildSectionD(
+    BuildContext context, {
+    required bool kitPresent,
+    required String? connectedCredentialId,
+  }) {
     final count = _pendingCredentials.length;
     return _buildCard(
       context,
       title: 'Pending Deployments ($count)',
       description:
-          'These credentials were registered but contract deployment may not '
-          'have completed. Retry the deployment or delete the credential.',
+          'These credentials were registered without confirmed on-chain '
+          'deployment, including wallets created with auto-deploy disabled. '
+          'Deploy a pending wallet here or delete the credential.',
       children: [
-        for (final credential in _pendingCredentials)
+        for (final credential in _pendingCredentials) ...[
           PendingCredentialCard(
             credentialId: credential.credentialId,
             contractId: credential.contractId,
             nickname: credential.nickname,
             enabled: _activeSection == null && kitPresent,
             isDeploying: _deployingCredentialId == credential.credentialId,
+            deployProgress: _deployingCredentialId == credential.credentialId
+                ? _deployProgress
+                : null,
+            showRetryDeploy:
+                _deployingCredentialId == credential.credentialId ||
+                credential.credentialId != connectedCredentialId,
             errorMessage: _pendingErrors[credential.credentialId],
             onRetryDeploy: () => _handleRetryDeploy(credential.credentialId),
             onDelete: () => _handleDeletePending(credential.credentialId),
           ),
+        ],
       ],
     );
   }
@@ -359,17 +382,17 @@ class _WalletConnectionScreenState
               child: Text(
                 title,
                 style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: colorScheme.onSurface,
-                    ),
+                  fontWeight: FontWeight.w700,
+                  color: colorScheme.onSurface,
+                ),
               ),
             ),
             const SizedBox(height: 8),
             Text(
               description,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
+                color: colorScheme.onSurfaceVariant,
+              ),
             ),
             ...children,
           ],
@@ -383,6 +406,7 @@ class _WalletConnectionScreenState
   // -------------------------------------------------------------------------
 
   Future<void> _handleAutoConnect() async {
+    if (_activeSection != null) return;
     setState(() {
       _activeSection = ConnectionSection.auto;
       _autoError = null;
@@ -390,35 +414,32 @@ class _WalletConnectionScreenState
     try {
       final flow = _resolveFlow();
       if (flow == null) {
-        setState(() {
-          _autoError = 'No wallet found for this passkey';
-          _activeSection = null;
-        });
+        if (mounted) {
+          setState(() => _autoError = 'No wallet found for this passkey');
+        }
         return;
       }
       final result = await flow.autoConnect();
       if (!mounted) return;
       if (result == null) {
-        setState(() {
-          _autoError = 'No wallet found for this passkey';
-          _activeSection = null;
-        });
+        setState(() => _autoError = 'No wallet found for this passkey');
         return;
       }
       await _handleResult(result, originatingSection: ConnectionSection.auto);
     } on WebAuthnCancelled {
-      if (mounted) setState(() => _activeSection = null);
+      // No error shown on user cancellation.
     } catch (e) {
       if (mounted) {
-        setState(() {
-          _autoError = classifyError(e).message;
-          _activeSection = null;
-        });
+        setState(() => _autoError = classifyError(e).message);
       }
+    } finally {
+      _activeSection = null;
+      if (mounted) setState(() {});
     }
   }
 
   Future<void> _handleConnectViaIndexer() async {
+    if (_activeSection != null) return;
     setState(() {
       _activeSection = ConnectionSection.indexer;
       _indexerError = null;
@@ -426,35 +447,37 @@ class _WalletConnectionScreenState
     try {
       final flow = _resolveFlow();
       if (flow == null) {
-        setState(() {
-          _indexerError = 'No contract found for this credential';
-          _activeSection = null;
-        });
+        if (mounted) {
+          setState(
+            () => _indexerError = 'No contract found for this credential',
+          );
+        }
         return;
       }
       final result = await flow.connectViaIndexer();
       if (!mounted) return;
       if (result == null) {
-        setState(() {
-          _indexerError = 'No contract found for this credential';
-          _activeSection = null;
-        });
+        setState(() => _indexerError = 'No contract found for this credential');
         return;
       }
-      await _handleResult(result, originatingSection: ConnectionSection.indexer);
+      await _handleResult(
+        result,
+        originatingSection: ConnectionSection.indexer,
+      );
     } on WebAuthnCancelled {
-      if (mounted) setState(() => _activeSection = null);
+      // No error shown on user cancellation.
     } catch (e) {
       if (mounted) {
-        setState(() {
-          _indexerError = classifyError(e).message;
-          _activeSection = null;
-        });
+        setState(() => _indexerError = classifyError(e).message);
       }
+    } finally {
+      _activeSection = null;
+      if (mounted) setState(() {});
     }
   }
 
   Future<void> _handleConnectWithAddress() async {
+    if (_activeSection != null) return;
     final address = _addressController.text.trim();
     if (!isValidContractAddress(address)) {
       setState(() {
@@ -469,107 +492,130 @@ class _WalletConnectionScreenState
     try {
       final flow = _resolveFlow();
       if (flow == null) {
-        setState(() {
-          _addressError = 'Could not connect to the provided contract address';
-          _activeSection = null;
-        });
+        if (mounted) {
+          setState(
+            () => _addressError =
+                'Could not connect to the provided contract address',
+          );
+        }
         return;
       }
       final result = await flow.connectWithAddress(address);
       if (!mounted) return;
       if (result == null) {
-        setState(() {
-          _addressError = 'Could not connect to the provided contract address';
-          _activeSection = null;
-        });
+        setState(
+          () => _addressError =
+              'Could not connect to the provided contract address',
+        );
         return;
       }
       _popToMain();
     } on WebAuthnCancelled {
-      if (mounted) setState(() => _activeSection = null);
+      // No error shown on user cancellation.
     } catch (e) {
       if (mounted) {
-        setState(() {
-          _addressError = classifyError(e).message;
-          _activeSection = null;
-        });
+        setState(() => _addressError = classifyError(e).message);
       }
+    } finally {
+      _activeSection = null;
+      if (mounted) setState(() {});
     }
   }
 
   Future<void> _handleRetryDeploy(String credentialId) async {
+    if (_activeSection != null) return;
     setState(() {
       _activeSection = ConnectionSection.pending;
       _deployingCredentialId = credentialId;
+      _deployProgress = 'Deploying...';
       _pendingErrors.remove(credentialId);
     });
     try {
       final flow = _resolveFlow();
-      if (flow == null) {
-        setState(() {
-          _activeSection = null;
-          _deployingCredentialId = null;
-        });
-        return;
-      }
-      await flow.retryPendingDeploy(credentialId: credentialId);
+      if (flow == null) return;
+      final result = await flow.retryPendingDeploy(
+        credentialId: credentialId,
+        onProgress: (msg) {
+          if (mounted) {
+            setState(() => _deployProgress = msg);
+          }
+        },
+      );
       if (!mounted) return;
-      _popToMain();
+      if (result.success) {
+        await _loadPendingCredentials();
+        if (!mounted) return;
+        _popToMain();
+      } else if (result.deploymentConfirmed) {
+        setState(() {
+          _pendingErrors[credentialId] =
+              result.error ?? 'Deployment confirmed. A later step failed.';
+        });
+      } else {
+        setState(() {
+          _pendingErrors[credentialId] = result.error ?? 'Deployment failed.';
+        });
+      }
+    } on WebAuthnCancelled {
+      // No error shown on user cancellation; busy state clears in finally.
     } catch (e) {
       if (mounted) {
-        final classified = classifyError(e);
         setState(() {
-          _pendingErrors[credentialId] = classified.message;
-          _activeSection = null;
-          _deployingCredentialId = null;
+          _pendingErrors[credentialId] = classifyError(e).message;
         });
       }
+    } finally {
+      _activeSection = null;
+      _deployingCredentialId = null;
+      _deployProgress = null;
+      if (mounted) setState(() {});
     }
   }
 
   Future<void> _handleDeletePending(String credentialId) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete pending credential?'),
-        content: const Text('This cannot be undone.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton.tonal(
-            style: FilledButton.styleFrom(
-              foregroundColor: Theme.of(ctx).colorScheme.error,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-
+    if (_activeSection != null) return;
+    // Reserve busy state synchronously before opening the confirmation dialog
+    // so connect and other pending actions cannot run while awaiting user
+    // confirmation. Never sets deployment progress.
     setState(() {
       _activeSection = ConnectionSection.pending;
       _pendingErrors.remove(credentialId);
     });
     try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Delete pending credential?'),
+          content: const Text('This cannot be undone.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.tonal(
+              style: FilledButton.styleFrom(
+                foregroundColor: Theme.of(ctx).colorScheme.error,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+
       final flow = _resolveFlow();
-      if (flow == null) {
-        setState(() => _activeSection = null);
-        return;
-      }
+      if (flow == null) return;
       final deleted = await flow.deletePendingCredential(
         credentialId: credentialId,
       );
       if (!mounted) return;
-      setState(() => _activeSection = null);
       if (deleted) {
         await _loadPendingCredentials();
       }
-    } catch (e) {
-      if (mounted) setState(() => _activeSection = null);
+    } finally {
+      _activeSection = null;
+      if (mounted) setState(() {});
     }
   }
 
@@ -579,7 +625,8 @@ class _WalletConnectionScreenState
 
   /// Handles a [ConnectionResult] from any path.
   ///
-  /// Connected → pop. Ambiguous → show picker.
+  /// Connected -> pop. Ambiguous -> show picker while keeping the owning
+  /// section reserved, then continue through [_finalizePicker].
   Future<void> _handleResult(
     ConnectionResult result, {
     required ConnectionSection originatingSection,
@@ -589,7 +636,6 @@ class _WalletConnectionScreenState
       return;
     }
     if (result is ConnectionResultAmbiguous) {
-      setState(() => _activeSection = null);
       if (!mounted) return;
       final chosen = await ContractPickerSheet.show(
         context: context,
@@ -605,51 +651,36 @@ class _WalletConnectionScreenState
     }
   }
 
+  /// Finalizes an ambiguous connection as the continuation of
+  /// [originatingSection] (whose busy guard already owns [_activeSection]).
   Future<void> _finalizePicker({
     required String credentialId,
     required String contractAddress,
     required ConnectionSection originatingSection,
   }) async {
+    if (_activeSection != null && _activeSection != originatingSection) return;
     setState(() {
       _activeSection = originatingSection;
       _indexerError = null;
       _autoError = null;
     });
-    try {
-      final flow = _resolveFlow();
-      if (flow == null) {
-        setState(() => _activeSection = null);
-        return;
-      }
-      final result = await flow.finalizeAmbiguous(
-        credentialId: credentialId,
-        contractAddress: contractAddress,
-      );
-      if (!mounted) return;
-      if (result != null) {
-        _popToMain();
-      } else {
-        setState(() {
-          if (originatingSection == ConnectionSection.auto) {
-            _autoError = 'No wallet found for this passkey';
-          } else {
-            _indexerError = 'No contract found for this credential';
-          }
-          _activeSection = null;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        final msg = classifyError(e).message;
-        setState(() {
-          if (originatingSection == ConnectionSection.auto) {
-            _autoError = msg;
-          } else {
-            _indexerError = msg;
-          }
-          _activeSection = null;
-        });
-      }
+    final flow = _resolveFlow();
+    if (flow == null) return;
+    final result = await flow.finalizeAmbiguous(
+      credentialId: credentialId,
+      contractAddress: contractAddress,
+    );
+    if (!mounted) return;
+    if (result != null) {
+      _popToMain();
+    } else {
+      setState(() {
+        if (originatingSection == ConnectionSection.auto) {
+          _autoError = 'No wallet found for this passkey';
+        } else {
+          _indexerError = 'No contract found for this credential';
+        }
+      });
     }
   }
 
@@ -672,9 +703,6 @@ class _WalletConnectionScreenState
 
   void _popToMain() {
     if (!mounted) return;
-    // Flow-completion exit: reset the stack to a clean main screen rather
-    // than popping into the prior screen's state. Use the back button
-    // (`popOrGoMain`) for user-initiated reverse navigation.
     context.go(AppRoutes.main);
   }
 
@@ -684,9 +712,6 @@ class _WalletConnectionScreenState
 
   /// Resolves the active [WalletConnectionFlow], or returns null when the kit
   /// is not yet initialised.
-  ///
-  /// Uses the injected [widget.flow] when present (test path). Otherwise
-  /// constructs a production flow from the active kit.
   WalletConnectionFlow? _resolveFlow() {
     if (widget.flow != null) return widget.flow;
     final demoState = ref.read(demoStateProvider.notifier);

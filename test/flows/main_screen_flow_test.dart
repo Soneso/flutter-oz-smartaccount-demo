@@ -68,16 +68,9 @@ Directory _projectRoot() {
 /// Builds a minimal [OZSmartAccountKit] using [OZInMemoryStorageAdapter].
 /// No network or Keychain access required.
 OZSmartAccountKit buildMinimalKit() {
-  final kitConfig = OZSmartAccountConfig(
-    rpcUrl: 'https://soroban-testnet.stellar.org',
-    networkPassphrase: 'Test SDF Network ; September 2015',
-    accountWasmHash:
-        '86b49fe03f7df0ad1c2a28bd8361b923ab57096e09f397f92f0c00ae3bd06d28',
-    webauthnVerifierAddress:
-        'CB26VN37RCVNTHJZDEPK6IRO2MMTS3Z2IEO5JD5BINY2OOJ5KKJG7NKY',
-    storage: OZInMemoryStorageAdapter(),
+  return OZSmartAccountKit.create(
+    config: buildDemoKitConfig(storage: OZInMemoryStorageAdapter()),
   );
-  return OZSmartAccountKit.create(config: kitConfig);
 }
 
 // ---------------------------------------------------------------------------
@@ -128,10 +121,7 @@ void main() {
 
       expect(demoState.bootstrapError, isNotNull);
       final logEntries = container.read(activityLogProvider);
-      expect(
-        logEntries.any((e) => e.level == LogLevel.error),
-        isTrue,
-      );
+      expect(logEntries.any((e) => e.level == LogLevel.error), isTrue);
     });
 
     test('is idempotent when kit is already initialised', () async {
@@ -167,59 +157,62 @@ void main() {
   // -------------------------------------------------------------------------
 
   group('MainScreenFlow.disconnect', () {
-    test('clears connection state, preserves kit, logs an info entry', () async {
-      final (container, demoState, activityLog) = makeTestSetup();
+    test(
+      'clears connection state, preserves kit, logs an info entry',
+      () async {
+        final (container, demoState, activityLog) = makeTestSetup();
 
-      final kit = buildMinimalKit();
-      demoState.kit = kit;
-      demoState.setConnected(
-        contractId: 'CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF',
-        credentialId: 'dummyCredentialId',
-        isDeployed: true,
-      );
-      demoState.updateXlmBalance('10.0');
-      demoState.updateDemoTokenBalance('500.0');
+        final kit = buildMinimalKit();
+        demoState.kit = kit;
+        demoState.applyConnection(
+          'CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF',
+          'dummyCredentialId',
+        );
+        demoState.updateXlmBalance('10.0');
+        demoState.updateDemoTokenBalance('500.0');
 
-      final flow = MainScreenFlow(
-        demoState: demoState,
-        activityLog: activityLog,
-      );
+        final flow = MainScreenFlow(
+          demoState: demoState,
+          activityLog: activityLog,
+        );
 
-      await flow.disconnect();
+        await flow.disconnect();
 
-      expect(
-        demoState.kit,
-        same(kit),
-        reason: 'Kit instance must survive disconnect so the user can '
-            'immediately reconnect without paying SDK init cost again',
-      );
-      expect(
-        demoState.currentState.isConnected,
-        isFalse,
-        reason: 'Should be disconnected after disconnect',
-      );
-      expect(
-        demoState.currentState.xlmBalance,
-        isNull,
-        reason: 'XLM balance should be null after disconnect',
-      );
-      expect(
-        demoState.currentState.demoTokenBalance,
-        isNull,
-        reason: 'DEMO balance should be null after disconnect',
-      );
+        expect(
+          demoState.kit,
+          same(kit),
+          reason:
+              'Kit instance must survive disconnect so the user can '
+              'immediately reconnect without paying SDK init cost again',
+        );
+        expect(
+          demoState.currentState.isConnected,
+          isFalse,
+          reason: 'Should be disconnected after disconnect',
+        );
+        expect(
+          demoState.currentState.xlmBalance,
+          isNull,
+          reason: 'XLM balance should be null after disconnect',
+        );
+        expect(
+          demoState.currentState.demoTokenBalance,
+          isNull,
+          reason: 'DEMO balance should be null after disconnect',
+        );
 
-      final logEntries = container.read(activityLogProvider);
-      expect(
-        logEntries.any(
-          (e) =>
-              e.level == LogLevel.info &&
-              e.message.toLowerCase().contains('disconnect'),
-        ),
-        isTrue,
-        reason: 'Expected a disconnect log entry',
-      );
-    });
+        final logEntries = container.read(activityLogProvider);
+        expect(
+          logEntries.any(
+            (e) =>
+                e.level == LogLevel.info &&
+                e.message.toLowerCase().contains('disconnect'),
+          ),
+          isTrue,
+          reason: 'Expected a disconnect log entry',
+        );
+      },
+    );
 
     test('disconnect from disconnected state logs without error', () async {
       final (container, demoState, activityLog) = makeTestSetup();
@@ -238,6 +231,117 @@ void main() {
         reason: 'Disconnect from disconnected state must not log an error',
       );
     });
+
+    test('failed teardown preserves surviving kit connection and omits '
+        'disconnected log', () async {
+      final (container, demoState, activityLog) = makeTestSetup();
+      const contractId =
+          'CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF';
+      const credId = 'cred-surviving';
+      demoState.applyConnection(contractId, credId);
+      demoState.updateXlmBalance('42.0');
+      demoState.updateDemoTokenBalance('100.0');
+
+      final flow = MainScreenFlow(
+        demoState: demoState,
+        activityLog: activityLog,
+        disconnectKit: () async => throw StateError('teardown boom'),
+        readConnection: () => (contractId: contractId, credentialId: credId),
+      );
+
+      await flow.disconnect();
+
+      expect(demoState.currentState.isConnected, isTrue);
+      expect(demoState.currentState.contractId, contractId);
+      expect(demoState.currentState.credentialId, credId);
+      expect(demoState.currentState.xlmBalance, '42.0');
+      expect(demoState.currentState.demoTokenBalance, '100.0');
+
+      final logEntries = container.read(activityLogProvider);
+      expect(logEntries.any((e) => e.level == LogLevel.error), isTrue);
+      expect(
+        logEntries.any((e) => e.message == 'Wallet disconnected.'),
+        isFalse,
+      );
+    });
+
+    test(
+      'no-kit disconnect reconciles stale DemoState to disconnected',
+      () async {
+        final (container, demoState, activityLog) = makeTestSetup();
+        demoState.applyConnection(
+          'CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF',
+          'cred-stale',
+        );
+        demoState.updateXlmBalance('10.0');
+
+        final flow = MainScreenFlow(
+          demoState: demoState,
+          activityLog: activityLog,
+        );
+
+        await flow.disconnect();
+
+        expect(demoState.currentState.isConnected, isFalse);
+        expect(demoState.currentState.contractId, isNull);
+        expect(demoState.currentState.xlmBalance, isNull);
+        final logEntries = container.read(activityLogProvider);
+        expect(
+          logEntries.any(
+            (e) =>
+                e.level == LogLevel.info && e.message == 'Wallet disconnected.',
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'reconciles and rethrows WebAuthnCancelled unchanged with stack',
+      () async {
+        final (container, demoState, activityLog) = makeTestSetup();
+        const contractId =
+            'CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF';
+        const credId = 'cred-cancel';
+        demoState.applyConnection(contractId, credId);
+        demoState.updateXlmBalance('15.0');
+
+        const cancelled = WebAuthnCancelled(
+          message: 'cancelled during teardown',
+        );
+        StackTrace? thrownStack;
+
+        final flow = MainScreenFlow(
+          demoState: demoState,
+          activityLog: activityLog,
+          disconnectKit: () async {
+            try {
+              throw cancelled;
+            } catch (_, st) {
+              thrownStack = st;
+              rethrow;
+            }
+          },
+          readConnection: () => (contractId: contractId, credentialId: credId),
+        );
+
+        Object? caught;
+        StackTrace? caughtStack;
+        try {
+          await flow.disconnect();
+        } catch (e, st) {
+          caught = e;
+          caughtStack = st;
+        }
+
+        expect(identical(caught, cancelled), isTrue);
+        expect(caughtStack.toString(), thrownStack.toString());
+        expect(demoState.currentState.isConnected, isTrue);
+        expect(demoState.currentState.contractId, contractId);
+        expect(demoState.currentState.xlmBalance, '15.0');
+        expect(container.read(activityLogProvider), isEmpty);
+      },
+    );
   });
 
   // -------------------------------------------------------------------------
@@ -265,10 +369,9 @@ void main() {
 
     test('exits early when kit is nil but connected state is set', () async {
       final (container, demoState, activityLog) = makeTestSetup();
-      demoState.setConnected(
-        contractId: 'CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF',
-        credentialId: 'cred',
-        isDeployed: true,
+      demoState.applyConnection(
+        'CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF',
+        'cred',
       );
       // Kit deliberately left null.
 
@@ -327,7 +430,9 @@ void main() {
         credentialId: 'abcdef1234567890abcdef1234567890',
         publicKey: Uint8List(65),
       );
-      final event = OZSmartAccountEventCredentialCreated(credential: credential);
+      final event = OZSmartAccountEventCredentialCreated(
+        credential: credential,
+      );
       final (level, message) = MainScreenFlow.describeKitEvent(event);
       expect(level, LogLevel.success);
       expect(message, contains('Credential registered'));
@@ -422,73 +527,75 @@ void main() {
   // -------------------------------------------------------------------------
 
   group('Architecture', () {
-    test('screen files contain no direct SDK calls or accessor reach-through',
-        () {
-      // Anchor the screens directory via [_projectRoot()], which walks up from
-      // [Platform.script] (the compiled test binary) until it finds a sibling
-      // pubspec.yaml. This is robust to non-standard runners, IDE workspace
-      // roots, and future monorepo moves — unlike [Directory.current], which
-      // only coincidentally equals the package root under `flutter test`.
-      final screensDir = Directory(
-        '${_projectRoot().path}${Platform.pathSeparator}lib'
-        '${Platform.pathSeparator}screens',
-      );
+    test(
+      'screen files contain no direct SDK calls or accessor reach-through',
+      () {
+        // Anchor the screens directory via [_projectRoot()], which walks up from
+        // [Platform.script] (the compiled test binary) until it finds a sibling
+        // pubspec.yaml. This is robust to non-standard runners, IDE workspace
+        // roots, and future monorepo moves, unlike [Directory.current], which
+        // only coincidentally equals the package root under `flutter test`.
+        final screensDir = Directory(
+          '${_projectRoot().path}${Platform.pathSeparator}lib'
+          '${Platform.pathSeparator}screens',
+        );
 
-      // Fail explicitly when the path is wrong so the guard is never vacuous.
-      expect(
-        screensDir.existsSync(),
-        isTrue,
-        reason:
-            'Guard test setup broken — screens directory not found at '
-            '${screensDir.path}. Fix path arithmetic in this test.',
-      );
+        // Fail explicitly when the path is wrong so the guard is never vacuous.
+        expect(
+          screensDir.existsSync(),
+          isTrue,
+          reason:
+              'Guard test setup broken: screens directory not found at '
+              '${screensDir.path}. Fix path arithmetic in this test.',
+        );
 
-      // Deny-list: type names + property-accessor reach-through.
-      // Note: '.walletOperations' (no trailing dot) catches both
-      // '.walletOperations.' and '.walletOperations)' so no screen can
-      // dereference the manager directly regardless of how the call is closed.
-      const forbiddenPatterns = <String>[
-        'OZSmartAccountKit',
-        'OZWalletOperations',
-        'OZTransactionOperations',
-        'OZContextRuleManager',
-        'OZPolicyManager',
-        'OZSignerManager',
-        'OZCredentialManager',
-        'OZMultiSignerManager',
-        'OZExternalSignerManager',
-        'SorobanServer',
-        '.walletOperations',
-        '.transactionOperations.',
-        '.contextRuleManager.',
-        '.policyManager.',
-        '.signerManager.',
-        '.credentialManager.',
-        '.multiSignerManager.',
-        '.externalSignerManager.',
-      ];
+        // Deny-list: type names + property-accessor reach-through.
+        // Note: '.walletOperations' (no trailing dot) catches both
+        // '.walletOperations.' and '.walletOperations)' so no screen can
+        // dereference the manager directly regardless of how the call is closed.
+        const forbiddenPatterns = <String>[
+          'OZSmartAccountKit',
+          'OZWalletOperations',
+          'OZTransactionOperations',
+          'OZContextRuleManager',
+          'OZPolicyManager',
+          'OZSignerManager',
+          'OZCredentialManager',
+          'OZMultiSignerManager',
+          'OZExternalSignerManager',
+          'SorobanServer',
+          '.walletOperations',
+          '.transactionOperations.',
+          '.contextRuleManager.',
+          '.policyManager.',
+          '.signerManager.',
+          '.credentialManager.',
+          '.multiSignerManager.',
+          '.externalSignerManager.',
+        ];
 
-      final violations = <String>[];
-      final entities = screensDir.listSync(recursive: true);
-      for (final entity in entities) {
-        if (entity is! File) continue;
-        if (!entity.path.endsWith('.dart')) continue;
+        final violations = <String>[];
+        final entities = screensDir.listSync(recursive: true);
+        for (final entity in entities) {
+          if (entity is! File) continue;
+          if (!entity.path.endsWith('.dart')) continue;
 
-        final contents = entity.readAsStringSync();
-        for (final pattern in forbiddenPatterns) {
-          if (contents.contains(pattern)) {
-            violations.add(
-              '${entity.path} contains forbidden pattern: "$pattern"',
-            );
+          final contents = entity.readAsStringSync();
+          for (final pattern in forbiddenPatterns) {
+            if (contents.contains(pattern)) {
+              violations.add(
+                '${entity.path} contains forbidden pattern: "$pattern"',
+              );
+            }
           }
         }
-      }
 
-      expect(
-        violations,
-        isEmpty,
-        reason: 'Architecture violations found:\n${violations.join('\n')}',
-      );
-    });
+        expect(
+          violations,
+          isEmpty,
+          reason: 'Architecture violations found:\n${violations.join('\n')}',
+        );
+      },
+    );
   });
 } // end main()

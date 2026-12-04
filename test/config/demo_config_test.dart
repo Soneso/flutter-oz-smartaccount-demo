@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/config/demo_config.dart';
+import 'package:smart_account_demo/flows/main_screen_flow.dart';
+import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 void main() {
   group('DemoConfig constants — format validation', () {
@@ -45,10 +47,7 @@ void main() {
     test('accountWasmHash is 64 lowercase hex characters', () {
       expect(
         accountWasmHash,
-        allOf(
-          hasLength(64),
-          matches(RegExp(r'^[0-9a-f]+$')),
-        ),
+        allOf(hasLength(64), matches(RegExp(r'^[0-9a-f]+$'))),
         reason: 'accountWasmHash must be a SHA-256 hex digest',
       );
     });
@@ -59,6 +58,43 @@ void main() {
         'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1',
       );
     });
+
+    test('acceptedWasmHashes lists current v0.8.0 then legacy v0.7.0 only', () {
+      expect(
+        acceptedWasmHashes,
+        equals(const <String>[
+          'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1',
+          '86b49fe03f7df0ad1c2a28bd8361b923ab57096e09f397f92f0c00ae3bd06d28',
+        ]),
+      );
+    });
+
+    test(
+      'authDigestSchemes maps only the legacy v0.7.0 build to legacyConcat',
+      () {
+        expect(
+          authDigestSchemes,
+          equals(const <String, OZAuthDigestScheme>{
+            '86b49fe03f7df0ad1c2a28bd8361b923ab57096e09f397f92f0c00ae3bd06d28':
+                OZAuthDigestScheme.legacyConcat,
+          }),
+        );
+      },
+    );
+
+    test(
+      'buildDemoKitConfig wires accepted builds, digests, and compat flags',
+      () {
+        final kitConfig = buildDemoKitConfig(
+          storage: OZInMemoryStorageAdapter(),
+        );
+        expect(kitConfig.accountWasmHash, accountWasmHash);
+        expect(kitConfig.acceptedWasmHashes, equals(acceptedWasmHashes));
+        expect(kitConfig.authDigestSchemes, equals(authDigestSchemes));
+        expect(kitConfig.useUpgradedAuth, isFalse);
+        expect(kitConfig.useUpgradedAuthForWalletSigners, isFalse);
+      },
+    );
 
     // -------------------------------------------------------------------------
     // Service URLs
@@ -91,25 +127,24 @@ void main() {
     // Reown
     // -------------------------------------------------------------------------
 
-    test('reownProjectId is blank by default, or a valid 32-hex ID when set',
-        () {
-      // Blank by default: external-wallet connect is disabled and the
-      // connector is not created until a project ID is provided. When a
-      // developer sets one, it must be a valid Reown project ID (32 lowercase
-      // hex characters).
-      if (reownProjectId.isEmpty) {
-        expect(reownProjectId, isEmpty);
-      } else {
-        expect(
-          reownProjectId,
-          allOf(
-            hasLength(32),
-            matches(RegExp(r'^[0-9a-f]+$')),
-          ),
-          reason: 'Reown project IDs are 32 lowercase hex characters',
-        );
-      }
-    });
+    test(
+      'reownProjectId is blank by default, or a valid 32-hex ID when set',
+      () {
+        // Blank by default: external-wallet connect is disabled and the
+        // connector is not created until a project ID is provided. When a
+        // developer sets one, it must be a valid Reown project ID (32 lowercase
+        // hex characters).
+        if (reownProjectId.isEmpty) {
+          expect(reownProjectId, isEmpty);
+        } else {
+          expect(
+            reownProjectId,
+            allOf(hasLength(32), matches(RegExp(r'^[0-9a-f]+$'))),
+            reason: 'Reown project IDs are 32 lowercase hex characters',
+          );
+        }
+      },
+    );
 
     // -------------------------------------------------------------------------
     // Demo token
@@ -130,7 +165,8 @@ void main() {
       expect(
         demoTokenAdminSeed.toLowerCase(),
         isNot(contains('kmp')),
-        reason: 'Admin seed must be unique; sharing a prefix with another '
+        reason:
+            'Admin seed must be unique; sharing a prefix with another '
             'demo on the same testnet produces an identical contract address.',
       );
     });
@@ -186,22 +222,24 @@ void main() {
       );
     });
 
-    test('knownPolicies offers the OZ stellar-contracts v0.8.0 deployments',
-        () {
-      expect(
-        {for (final p in knownPolicies) p.type: p.address},
-        {
-          'threshold': 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
-          'spending_limit':
-              'CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5',
-          'weighted_threshold':
-              'CDBYLFLUNPAYGE3AHZSMB4TFWECFCCHX6CJFMFO6HRPKK2W5PFU2LCKE',
-        },
-      );
-    });
-
     test(
-        'recognizedPolicies lists the offered policies, then the v0.7.0 '
+      'knownPolicies offers the OZ stellar-contracts v0.8.0 deployments',
+      () {
+        expect(
+          {for (final p in knownPolicies) p.type: p.address},
+          {
+            'threshold':
+                'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
+            'spending_limit':
+                'CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5',
+            'weighted_threshold':
+                'CDBYLFLUNPAYGE3AHZSMB4TFWECFCCHX6CJFMFO6HRPKK2W5PFU2LCKE',
+          },
+        );
+      },
+    );
+
+    test('recognizedPolicies lists the offered policies, then the v0.7.0 '
         'deployments labeled "(v0.7.0)"', () {
       expect(recognizedPolicies.take(3), orderedEquals(knownPolicies));
       final legacy = recognizedPolicies.skip(3).toList();
@@ -269,14 +307,16 @@ void main() {
         expect(blocker, isNull);
       });
 
-      test('the shipped defaults are unsafe (so a release build is blocked)',
-          () {
-        // The compile-time defaults are the local-dev token + cleartext
-        // localhost; the guard must flag them so they cannot ship silently.
-        expect(coordinationToken, devCoordinationToken);
-        expect(coordinationServerUrl, startsWith('http://'));
-        expect(coordinationConfigShipBlocker(), isNotNull);
-      });
+      test(
+        'the shipped defaults are unsafe (so a release build is blocked)',
+        () {
+          // The compile-time defaults are the local-dev token + cleartext
+          // localhost; the guard must flag them so they cannot ship silently.
+          expect(coordinationToken, devCoordinationToken);
+          expect(coordinationServerUrl, startsWith('http://'));
+          expect(coordinationConfigShipBlocker(), isNotNull);
+        },
+      );
     });
   });
 }

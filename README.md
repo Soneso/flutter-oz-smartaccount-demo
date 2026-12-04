@@ -16,15 +16,15 @@ Wallet status display with XLM and DEMO token balances, navigation to all other 
 
 ### 2. Wallet Creation
 
-Collects a username, registers a passkey via the platform's WebAuthn provider, deploys a smart account contract to testnet, funds the wallet with XLM via Friendbot, and mints 10,000 DEMO tokens. Displays the credential ID, contract address, transaction hash, and initial balances on completion.
+Collects a username, registers a passkey via the platform's WebAuthn provider, deploys a smart account contract to testnet, funds the wallet with XLM via Friendbot, and mints 10,000 DEMO tokens. Displays the credential ID, contract address, transaction hash, and initial balances on completion. With auto-deploy disabled, creation registers the passkey and signs deployment without submitting or connecting: an existing connection is preserved and a disconnected app stays disconnected. Deploy the pending wallet from its creation result or Connect Wallet -> Pending Deployments. A confirmed deployment with a later failure shows that error without a Deploy action.
 
 ### 3. Wallet Connection
 
-Four connection strategies:
-- **Auto Connect** -- restores a saved session if one exists, otherwise authenticates with a passkey and tries to resolve the contract address automatically.
+The kit connects only after creation is confirmed and the wallet runs an accepted build. Four connection strategies:
+- **Auto Connect** -- restores a saved session if one exists, otherwise authenticates with a passkey and resolves the contract address. Every connect, including restore, verifies deployment and accepted code.
 - **Connect via Indexer** -- authenticates with a passkey first, then looks up the associated contract address through the indexer service.
-- **Connect with Address** -- recovery flow where the user provides a known contract address and authenticates with any registered passkey.
-- **Retry Pending Deployment** -- retries contract deployment for credentials where the passkey was registered but the on-chain deployment did not complete.
+- **Connect with Address** -- recovery flow where the user provides a known contract address and authenticates with a registered passkey; deployment and accepted code are verified.
+- **Retry Pending Deployment** -- deploys credentials from Pending Deployments where the passkey was registered but on-chain deployment did not complete; a confirmed wallet is connected even if subsequent funding fails.
 
 ### 4. Transfer
 
@@ -52,7 +52,7 @@ Registers an autonomous agent as a scoped Ed25519 signer in a single context rul
 
 ### 10. Approval Inbox
 
-Lists the policy-rejected calls the agent escalated to the coordination server, scoped to the connected account. Each card shows the decoded call (recipient and on-chain amount) and lets the user approve or reject it; on approval, the call is re-submitted under the user's own authority and the agent learns the outcome. See [documentation/agent-flow.md](documentation/agent-flow.md) for the end-to-end runbook.
+Lists the policy-rejected calls the agent escalated to the coordination server, scoped to the connected account. Each card shows the decoded call (recipient and on-chain amount) and lets the user approve or reject it; on approval, the call is signed with the owner's passkey while the SDK selects the authorizing context rule, and the agent learns the outcome. Within a signer-matching tier, a specific rule wins over Default; a lone candidate is chosen regardless of signers. If the SDK cannot select one rule (error 7003), this transaction is not submitted and the inbox request stays pending. See [documentation/agent-flow.md](documentation/agent-flow.md) for the end-to-end runbook.
 
 ## Architecture
 
@@ -172,6 +172,8 @@ All configuration lives in `lib/config/demo_config.dart`.
 | `rpcUrl` | Soroban RPC endpoint |
 | `networkPassphrase` | Stellar testnet passphrase |
 | `accountWasmHash` | Smart account contract WASM hash (OZ stellar-contracts v0.8.0) |
+| `acceptedWasmHashes` | Current `c514d35e...` (v0.8.0, `preimageV1`) and `86b49fe0...` (v0.7.0) |
+| `authDigestSchemes` | Maps the v0.7.0 build to `legacyConcat`; the SDK built-in table supplies `preimageV1` for the current build |
 | `webauthnVerifierAddress` | On-chain WebAuthn (secp256r1) signature verifier contract |
 | `ed25519VerifierAddress` | On-chain Ed25519 signature verifier contract |
 | `nativeTokenContract` | XLM Stellar Asset Contract (SAC) address on testnet |
@@ -183,6 +185,8 @@ All configuration lives in `lib/config/demo_config.dart`.
 | `maxContextRuleScanId` | Upper bound on rule-ID iteration when scanning the chain (default `25`) |
 
 DEMO token settings (`demoToken*`) control the deterministic deployment and minting of a custom Soroban token used for testing transfers. The token admin seed is intentionally public; the demo is testnet-only and the admin key has no monetary value.
+
+The app and reference agent accept those two account builds. The agent prepends a custom configured `accountWasmHash` (lowercased) when absent; a custom build outside the SDK built-in table requires an entry in `AgentDefaults.authDigestSchemes`. A refused build stops connection with `SmartAccountWalletCodeNotAccepted` (2005). Refusal during agent connection aborts the run; rule or code refusal during its scoped call returns `AgentCallFailed`. Neither escalates.
 
 Known policy contracts (threshold, spending limit, weighted threshold) are defined in `knownPolicies` (the v0.8.0 deployments offered for new rules) and `recognizedPolicies` (those plus the v0.7.0 deployments that rules on v0.7.0 wallets use).
 

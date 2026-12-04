@@ -1,0 +1,218 @@
+/// Shared connection-lifecycle helpers for creation, connection, pending
+/// deployment, and disconnect flows.
+///
+/// Centralizes:
+/// - [reconcileConnection]: mirrors the kit's live connection into
+///   [DemoStateNotifier] in `finally` on every outcome (success, null,
+///   ambiguity, cancellation, or error), propagating [WebAuthnCancelled]
+///   unchanged with its stack trace.
+/// - [DeployAndProvisionResult]: explicit outcome returned by both pending
+///   deployment entry points ([MainScreenFlow.deployPendingAndProvision] and
+///   [WalletConnectionFlow.retryPendingDeploy]).
+/// - [deployPendingWalletAndProvision]: shared lock, snapshot, reconciliation,
+///   confirmed-deployment later-failure classification, balance refresh,
+///   progress, and DEMO token provisioning.
+library;
+
+import 'package:meta/meta.dart';
+import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
+
+import '../state/activity_log_state.dart';
+import '../state/demo_state.dart';
+import '../token/demo_token_service.dart';
+import '../util/error_utils.dart';
+import '../util/format_utils.dart';
+import 'wallet_creation_error.dart';
+
+// ---------------------------------------------------------------------------
+// DeployAndProvisionResult
+// ---------------------------------------------------------------------------
+
+/// Result of deploying a pending credential and provisioning it with tokens.
+///
+/// Shared by both pending-deployment entry points (the creation result card
+/// and Connect Wallet -> Pending Deployments).
+///
+/// - Ordinary success: [success] is true, [deploymentConfirmed] is true,
+///   [error] is null, and balances reflect this attempt's refresh.
+/// - Confirmed deployment with a later failure: [success] is false,
+///   [deploymentConfirmed] is true, [xlmBalance] is `'0.0'`,
+///   [demoTokenBalance] is null, and [error] carries the verbatim
+///   confirmed-deployment failure message.
+/// - Unconfirmed failure: [success] is false, [deploymentConfirmed] is false,
+///   [xlmBalance] is `'0.0'`, [demoTokenBalance] is null, and [error] carries
+///   the classified failure message.
+@immutable
+final class DeployAndProvisionResult {
+  /// Constructs a pending-deployment outcome.
+  const DeployAndProvisionResult({
+    required this.success,
+    required this.deploymentConfirmed,
+    required this.xlmBalance,
+    this.demoTokenBalance,
+    this.error,
+  });
+
+  /// True when deployment and XLM funding succeeded.
+  final bool success;
+
+  /// True on success or when deployment confirmed on-chain before a later
+  /// step failed; false when deployment confirmation was not proven.
+  final bool deploymentConfirmed;
+
+  /// Refreshed XLM balance on success, or `'0.0'` on failure.
+  final String xlmBalance;
+
+  /// Refreshed DEMO token balance after minting, or null when minting was
+  /// skipped, failed (non-fatal), or deployment failed.
+  final String? demoTokenBalance;
+
+  /// Display-ready failure message (including the verbatim confirmed-deployment
+  /// failure message when [deploymentConfirmed] is true and [success] is
+  /// false), or null on success.
+  final String? error;
+}
+
+// ---------------------------------------------------------------------------
+// Reconciliation & confirmed-deployment failure formatting
+// ---------------------------------------------------------------------------
+
+/// Executes [block] and mirrors the kit's live connection into [demoState] in
+/// `finally`, before any balance refresh or provisioning runs.
+///
+/// Reconciles on every outcome: normal return, null, ambiguity,
+/// [WebAuthnCancelled], and arbitrary errors. Rethrows exceptions (including
+/// [WebAuthnCancelled]) unchanged with their original stack trace.
+///
+/// Callers must hold [DemoStateNotifier.runConnectionFlow].
+Future<T> reconcileConnection<T>({
+  required DemoStateNotifier demoState,
+  required KitConnectionReader readConnection,
+  required Future<T> Function() block,
+}) async {
+  try {
+    return await block();
+  } finally {
+    final snapshot = readConnection();
+    demoState.applyConnection(snapshot.contractId, snapshot.credentialId);
+  }
+}
+
+/// Formats the `<error>` portion of a confirmed-deployment failure message.
+///
+/// Uses [WalletCreationError.actionableMessage] for that type, and
+/// [classifyError] for everything else.
+String formatLaterStepErrorDetail(Object error) {
+  if (error is WalletCreationError) {
+    return error.actionableMessage;
+  }
+  return classifyError(error).message;
+}
+
+/// Builds and logs the confirmed-deployment failure message exactly once:
+/// `Deployment confirmed. A later step failed: <error>`.
+String logDeploymentConfirmedError(
+  Object error,
+  ActivityLogNotifier activityLog,
+) {
+  final detail = formatLaterStepErrorDetail(error);
+  final message = 'Deployment confirmed. A later step failed: $detail';
+  activityLog.error(message);
+  return message;
+}
+
+// ---------------------------------------------------------------------------
+// Shared pending-deployment orchestration
+// ---------------------------------------------------------------------------
+
+/// Deploys a pending credential and provisions XLM / DEMO balances under
+/// [demoState]'s shared connection-flow lock.
+///
+/// Emits `'Deploying contract...'` before the SDK deploy call and
+/// `'Deploying demo token...'` before DEMO provisioning.
+///
+/// Reconciles first and rethrows [WebAuthnCancelled] unchanged with its
+/// original stack trace (returning no result and logging no deployment
+/// failure). All other SDK failures are classified against the pre-call
+/// connection snapshot: confirmation requires a non-null contract that differs
+/// from the pre-call contract AND a connected credential matching
+/// [credentialId].
+Future<DeployAndProvisionResult> deployPendingWalletAndProvision({
+  required String credentialId,
+  required DemoStateNotifier demoState,
+  required ActivityLogNotifier activityLog,
+  required Future<OZDeployPendingResult> Function() sdkCall,
+  required KitConnectionReader readConnection,
+  required Future<void> Function() refreshBalances,
+  required DemoTokenServiceType? demoTokenService,
+  required String startLogMessage,
+  void Function(String)? onProgress,
+}) {
+  return demoState.runConnectionFlow(() async {
+    final previousContract = readConnection().contractId;
+    activityLog.info(startLogMessage);
+    onProgress?.call('Deploying contract...');
+
+    final OZDeployPendingResult deployResult;
+    try {
+      deployResult = await reconcileConnection(
+        demoState: demoState,
+        readConnection: readConnection,
+        block: sdkCall,
+      );
+    } on WebAuthnCancelled {
+      // Already reconciled by reconcileConnection's finally; propagate
+      // unchanged with original stack, no result, and no failure log.
+      rethrow;
+    } catch (e) {
+      final state = demoState.currentState;
+      final contract = state.contractId;
+      final connectedCredential = state.credentialId;
+      final confirmed =
+          contract != null &&
+          contract != previousContract &&
+          connectedCredential == credentialId;
+      if (confirmed) {
+        final message = logDeploymentConfirmedError(e, activityLog);
+        return DeployAndProvisionResult(
+          success: false,
+          deploymentConfirmed: true,
+          xlmBalance: '0.0',
+          error: message,
+        );
+      }
+      final errorMessage = formatLaterStepErrorDetail(e);
+      activityLog.error('Deployment failed: $errorMessage');
+      return DeployAndProvisionResult(
+        success: false,
+        deploymentConfirmed: false,
+        xlmBalance: '0.0',
+        error: errorMessage,
+      );
+    }
+
+    activityLog.success(
+      'Deployment succeeded: ${truncateAddress(deployResult.contractId)}',
+    );
+    await refreshBalances();
+
+    final recipientContractId =
+        demoState.currentState.contractId ?? deployResult.contractId;
+    onProgress?.call('Deploying demo token...');
+    final demoTokenBalance = await provisionDemoTokens(
+      service: demoTokenService,
+      demoState: demoState,
+      activityLog: activityLog,
+      onRefreshBalances: refreshBalances,
+      recipientContractId: recipientContractId,
+    );
+
+    final xlmBalance = demoState.currentState.xlmBalance ?? '0.0';
+    return DeployAndProvisionResult(
+      success: true,
+      deploymentConfirmed: true,
+      xlmBalance: xlmBalance,
+      demoTokenBalance: demoTokenBalance,
+    );
+  });
+}

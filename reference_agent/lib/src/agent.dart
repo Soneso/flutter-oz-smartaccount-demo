@@ -15,19 +15,16 @@ import 'coordination_client.dart';
 /// operates the account through the multi-signer / external-signer pipeline.
 class KitWalletSession implements WalletSession {
   /// Constructs a session for [kit] connecting headlessly to [contractId].
-  KitWalletSession({
-    required OZSmartAccountKit kit,
-    required String contractId,
-  })  : _kit = kit,
-        _contractId = contractId;
+  KitWalletSession({required OZSmartAccountKit kit, required String contractId})
+    : _kit = kit,
+      _contractId = contractId;
 
   final OZSmartAccountKit _kit;
   final String _contractId;
 
   @override
   Future<String> connect() async {
-    final result =
-        await _kit.walletOperations.connectToContract(_contractId);
+    final result = await _kit.walletOperations.connectToContract(_contractId);
     return result.contractId;
   }
 }
@@ -55,6 +52,55 @@ class MultiSignerContractCallAdapter implements MultiSignerContractCallType {
   }
 }
 
+/// Builds the raw accepted WASM hash list for the reference agent.
+///
+/// Lowercases [accountWasmHash] and prepends it to
+/// [AgentDefaults.acceptedWasmHashes] only when absent.
+List<String> buildAgentAcceptedWasmHashes(String accountWasmHash) {
+  final normalized = accountWasmHash.toLowerCase();
+  if (AgentDefaults.acceptedWasmHashes.contains(normalized)) {
+    return AgentDefaults.acceptedWasmHashes;
+  }
+  return <String>[normalized, ...AgentDefaults.acceptedWasmHashes];
+}
+
+/// Builds the [OZSmartAccountConfig] for the reference agent from [config].
+///
+/// Passes both the accepted build list produced by
+/// [buildAgentAcceptedWasmHashes] and [AgentDefaults.authDigestSchemes]. A
+/// custom build without a digest mapping in the SDK built-in table or
+/// [AgentDefaults.authDigestSchemes] fails configuration with the SDK's
+/// `authDigestSchemes` message.
+OZSmartAccountConfig buildAgentKitConfig(
+  AgentConfig config, {
+  AgentEd25519SignerAdapter? signerAdapter,
+}) {
+  final acceptedHashes = buildAgentAcceptedWasmHashes(config.accountWasmHash);
+  return OZSmartAccountConfig(
+    rpcUrl: config.rpcUrl,
+    networkPassphrase: config.networkPassphrase,
+    accountWasmHash: config.accountWasmHash,
+    acceptedWasmHashes: acceptedHashes,
+    authDigestSchemes: AgentDefaults.authDigestSchemes,
+    webauthnVerifierAddress: config.webauthnVerifierAddress,
+    relayerUrl: config.relayerUrl.isEmpty ? null : config.relayerUrl,
+    storage: OZInMemoryStorageAdapter(),
+    externalEd25519Adapter: signerAdapter ?? AgentEd25519SignerAdapter(),
+    // Older wallet extension builds sign only the legacy
+    // ENVELOPE_TYPE_SOROBAN_AUTHORIZATION preimage; keeping the legacy
+    // ADDRESS arm means the demo requires no minimum extension version
+    // (Freighter signs the address-bound form from 5.42.0). Flip to the
+    // SDK default (true) to require such a build.
+    useUpgradedAuthForWalletSigners: false,
+    // The relayer chain the demo submits through (OpenZeppelin Relayer
+    // Channels) parses the submitted auth XDR with a pre-protocol-27 schema
+    // and rejects ADDRESS_V2 entries. Legacy ADDRESS entries stay valid
+    // on-chain, so the kit requests and builds those instead. Remove this
+    // override once the relayer parses protocol-27 XDR.
+    useUpgradedAuth: false,
+  );
+}
+
 /// Production assembly of the reference agent.
 ///
 /// Wires an [OZSmartAccountKit] (in-memory storage, no WebAuthn provider, the
@@ -66,8 +112,8 @@ class Agent {
     required this.runner,
     required OZSmartAccountKit kit,
     required CoordinationClient coordination,
-  })  : _kit = kit,
-        _coordination = coordination;
+  }) : _kit = kit,
+       _coordination = coordination;
 
   /// The configured runner.
   final AgentRunner runner;
@@ -87,31 +133,12 @@ class Agent {
   }) {
     config.validateForLiveRun();
 
-    final agentKeypair =
-        KeyPair.fromSecretSeedList(Util.hexToBytes(config.agentSecretSeed!));
+    final agentKeypair = KeyPair.fromSecretSeedList(
+      Util.hexToBytes(config.agentSecretSeed!),
+    );
     final signerAdapter = AgentEd25519SignerAdapter();
 
-    final ozConfig = OZSmartAccountConfig(
-      rpcUrl: config.rpcUrl,
-      networkPassphrase: config.networkPassphrase,
-      accountWasmHash: config.accountWasmHash,
-      webauthnVerifierAddress: config.webauthnVerifierAddress,
-      relayerUrl: config.relayerUrl.isEmpty ? null : config.relayerUrl,
-      storage: OZInMemoryStorageAdapter(),
-      externalEd25519Adapter: signerAdapter,
-      // Older wallet extension builds sign only the legacy
-      // ENVELOPE_TYPE_SOROBAN_AUTHORIZATION preimage; keeping the legacy
-      // ADDRESS arm means the demo requires no minimum extension version
-      // (Freighter signs the address-bound form from 5.42.0). Flip to the
-      // SDK default (true) to require such a build.
-      useUpgradedAuthForWalletSigners: false,
-      // The relayer chain the demo submits through (OpenZeppelin Relayer
-      // Channels) parses the submitted auth XDR with a pre-protocol-27 schema
-      // and rejects ADDRESS_V2 entries. Legacy ADDRESS entries stay valid
-      // on-chain, so the kit requests and builds those instead. Remove this
-      // override once the relayer parses protocol-27 XDR.
-      useUpgradedAuth: false,
-    );
+    final ozConfig = buildAgentKitConfig(config, signerAdapter: signerAdapter);
     final kit = OZSmartAccountKit.create(config: ozConfig);
 
     final coordination = HttpCoordinationClient(

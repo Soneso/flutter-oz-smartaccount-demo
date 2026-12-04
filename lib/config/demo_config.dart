@@ -5,6 +5,9 @@
 /// mainnet RPC URLs, signing seeds, or real credentials to this file.
 library;
 
+import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart'
+    show OZAuthDigestScheme;
+
 import '../util/policy_type.dart';
 
 // ---------------------------------------------------------------------------
@@ -24,11 +27,31 @@ const String networkPassphrase = 'Test SDF Network ; September 2015';
 
 /// WASM hash of the multisig smart account contract deployed on testnet
 /// (OZ stellar-contracts v0.8.0).
-/// Passed to OZSmartAccountConfig.accountWasmHash for wallet deployment. The
-/// SDK signs for this build with the v0.8.0 digest and for wallets on other
-/// builds, such as the v0.7.0 build 86b49fe0, with the v0.7 digest.
+///
+/// Used for wallet deployment with [OZAuthDigestScheme.preimageV1] signing.
+/// [acceptedWasmHashes] also accepts the v0.7.0 build `86b49fe0...`, mapped to
+/// [OZAuthDigestScheme.legacyConcat] by [authDigestSchemes].
 const String accountWasmHash =
     'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1';
+
+const String _legacyAccountWasmHash =
+    '86b49fe03f7df0ad1c2a28bd8361b923ab57096e09f397f92f0c00ae3bd06d28';
+
+/// Account builds accepted by the demo: current v0.8.0, then v0.7.0.
+const List<String> acceptedWasmHashes = <String>[
+  accountWasmHash,
+  _legacyAccountWasmHash,
+];
+
+/// Auth digest scheme overrides for accepted account builds.
+///
+/// Maps the v0.7.0 build to [OZAuthDigestScheme.legacyConcat]; the SDK
+/// built-in table supplies [OZAuthDigestScheme.preimageV1] for
+/// [accountWasmHash].
+const Map<String, OZAuthDigestScheme> authDigestSchemes =
+    <String, OZAuthDigestScheme>{
+      _legacyAccountWasmHash: OZAuthDigestScheme.legacyConcat,
+    };
 
 // ---------------------------------------------------------------------------
 // Verifier Contracts
@@ -116,8 +139,9 @@ const String defaultIndexerUrl =
 // The coordination server brokers policy-rejected smart-account calls between
 // the autonomous reference agent and this demo's approval inbox. The agent
 // posts a rejected call; the inbox polls the pending requests, lets the user
-// approve (re-submit the call under the Default rule) or reject, and reports
-// the outcome back. See `coordination_server/README.md` for the wire contract.
+// approve (re-submit the call signed with the owner's passkey while the SDK
+// selects the authorizing context rule) or reject, and reports the outcome
+// back. See `coordination_server/README.md` for the wire contract.
 
 /// Base URL of the coordination server. The approval inbox client targets this
 /// host for all `/requests*` endpoints. The server binds `0.0.0.0:8787` by
@@ -179,8 +203,10 @@ String? coordinationConfigShipBlocker({
 /// Must match the domain in AASA (iOS) and assetlinks.json (Android).
 /// Override via `--dart-define=RP_ID=<value>` for non-production hosts
 /// (for example `localhost` when running against the dev web server).
-const String defaultRpId =
-    String.fromEnvironment('RP_ID', defaultValue: 'soneso.com');
+const String defaultRpId = String.fromEnvironment(
+  'RP_ID',
+  defaultValue: 'soneso.com',
+);
 
 /// Display name shown to users during passkey registration prompts.
 const String rpName = 'Smart Account Kit Demo';

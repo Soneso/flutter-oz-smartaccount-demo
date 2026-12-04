@@ -1,8 +1,8 @@
 /// Shared test support for [WalletCreationFlow] tests.
 ///
-/// Provides mock implementations of [WalletOperationsType] and
-/// [DemoTokenServiceType], error stubs, fixture data builders, and helper
-/// functions for assembling test dependencies.
+/// Provides fake kit-connection state and mock implementations of
+/// [WalletOperationsType] and [DemoTokenServiceType], error stubs, fixture
+/// data builders, and helper functions for assembling test dependencies.
 library;
 
 import 'dart:async';
@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:smart_account_demo/flows/main_screen_flow.dart';
 import 'package:smart_account_demo/flows/wallet_creation_flow.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
@@ -18,16 +19,61 @@ import 'package:smart_account_demo/wallet/wallet_operations_adapter.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 // ---------------------------------------------------------------------------
+// FakeKitConnection
+// ---------------------------------------------------------------------------
+
+/// Mutable fake kit connection state, independent of [DemoStateNotifier].
+///
+/// SDK-call fakes mutate this holder directly so tests verify real
+/// reconciliation through [DemoStateNotifier.applyConnection] rather than
+/// fabricating state from return values.
+final class FakeKitConnection {
+  String? contractId;
+  String? credentialId;
+
+  void setConnected(String contract, String? credential) {
+    contractId = contract;
+    credentialId = credential;
+  }
+
+  void clear() {
+    contractId = null;
+    credentialId = null;
+  }
+
+  KitConnectionSnapshot read() =>
+      (contractId: contractId, credentialId: credentialId);
+}
+
+// ---------------------------------------------------------------------------
 // MockWalletOperations
 // ---------------------------------------------------------------------------
 
 /// Configurable mock for [WalletOperationsType].
 ///
-/// All test control is through [result] and [error]. Records the parameters
-/// it was called with so tests can assert on them.
+/// Mutates [kitConnection] inside [createWallet] to mirror real SDK behavior:
+/// - `autoSubmit == true` connects the new wallet on success when
+///   [connectOnAutoSubmit] is true.
+/// - `autoSubmit == false` leaves [kitConnection] unchanged.
+/// - [connectBeforeThrow] simulates a confirmed deployment whose later step
+///   (e.g. funding) threw [error].
 final class MockWalletOperations implements WalletOperationsType {
+  MockWalletOperations({FakeKitConnection? kitConnection})
+    : kitConnection = kitConnection ?? FakeKitConnection();
+
+  final FakeKitConnection kitConnection;
+
   OZCreateWalletResult? result;
   Object? error;
+  bool connectOnAutoSubmit = true;
+  KitConnectionSnapshot? connectBeforeThrow;
+  Future<OZCreateWalletResult> Function({
+    required String userName,
+    required bool autoSubmit,
+    required bool autoFund,
+    String? nativeTokenContract,
+  })?
+  onCreateWallet;
 
   String? lastUserName;
   bool? lastAutoSubmit;
@@ -47,6 +93,19 @@ final class MockWalletOperations implements WalletOperationsType {
     lastAutoSubmit = autoSubmit;
     lastAutoFund = autoFund;
     lastNativeTokenContract = nativeTokenContract;
+    final hook = onCreateWallet;
+    if (hook != null) {
+      return hook(
+        userName: userName,
+        autoSubmit: autoSubmit,
+        autoFund: autoFund,
+        nativeTokenContract: nativeTokenContract,
+      );
+    }
+    final preThrow = connectBeforeThrow;
+    if (preThrow != null && preThrow.contractId != null) {
+      kitConnection.setConnected(preThrow.contractId!, preThrow.credentialId);
+    }
     final e = error;
     if (e != null) throw e;
     final r = result;
@@ -54,6 +113,9 @@ final class MockWalletOperations implements WalletOperationsType {
       throw StateError(
         'MockWalletOperations: neither result nor error configured.',
       );
+    }
+    if (autoSubmit && connectOnAutoSubmit) {
+      kitConnection.setConnected(r.contractId, r.credentialId);
     }
     return r;
   }
@@ -65,21 +127,14 @@ final class MockWalletOperations implements WalletOperationsType {
 
 /// A wallet operations mock that suspends until an external [Completer] is
 /// completed.
-///
-/// Used to verify the reentrancy guard: the first [createWallet] call suspends
-/// while awaiting the completer; the test issues a second call while the first
-/// is in flight; asserts the second call throws immediately; then completes the
-/// completer to let the first call finish. This avoids wall-clock timing
-/// dependencies that cause CI flakiness.
 final class MockSlowWalletOperations implements WalletOperationsType {
-  /// Constructs the mock with the provided [completer].
-  ///
-  /// The completer must be completed by the test after asserting on the
-  /// reentrancy throw so the first in-flight call can finish.
-  MockSlowWalletOperations({required this.completer});
+  MockSlowWalletOperations({
+    required this.completer,
+    FakeKitConnection? kitConnection,
+  }) : kitConnection = kitConnection ?? FakeKitConnection();
 
-  /// The completer that controls when [createWallet] returns.
   final Completer<OZCreateWalletResult> completer;
+  final FakeKitConnection kitConnection;
 
   Object? error;
 
@@ -92,7 +147,11 @@ final class MockSlowWalletOperations implements WalletOperationsType {
   }) async {
     final e = error;
     if (e != null) throw e;
-    return completer.future;
+    final r = await completer.future;
+    if (autoSubmit) {
+      kitConnection.setConnected(r.contractId, r.credentialId);
+    }
+    return r;
   }
 }
 
@@ -104,6 +163,7 @@ final class MockSlowWalletOperations implements WalletOperationsType {
 final class MockDemoTokenService implements DemoTokenServiceType {
   DemoTokenResult? result;
   Object? error;
+  Future<DemoTokenResult> Function(String recipientContractId)? onEnsureAndMint;
 
   String? lastRecipientContractId;
   int callCount = 0;
@@ -114,6 +174,8 @@ final class MockDemoTokenService implements DemoTokenServiceType {
   }) async {
     callCount++;
     lastRecipientContractId = recipientContractId;
+    final hook = onEnsureAndMint;
+    if (hook != null) return hook(recipientContractId);
     final e = error;
     if (e != null) throw e;
     final r = result;
@@ -131,11 +193,6 @@ final class MockDemoTokenService implements DemoTokenServiceType {
 // ---------------------------------------------------------------------------
 
 /// Simulates a user-cancellation error.
-///
-/// Uses the SDK's [WebAuthnCancelled] factory constructor directly (it is a
-/// final class and cannot be subclassed). The flow's [_mapCreationError]
-/// checks for [WebAuthnCancelled] via an `is` check, so this produces
-/// [WalletCreationError.userCanceled] in the flow.
 WebAuthnCancelled makeCancelledError() =>
     const WebAuthnCancelled(message: 'User cancelled the passkey ceremony.');
 
@@ -161,8 +218,11 @@ final class WalletCreationFixtures {
 
   static const String defaultContractId =
       'CABC1234567890123456789012345678901234567890123456789012';
+  static const String altContractId =
+      'CALT1234567890123456789012345678901234567890123456789012';
   static const String defaultCredentialId =
       'dGVzdC1jcmVkZW50aWFsLWlkLWZpeHR1cmU';
+  static const String altCredentialId = 'YWx0LWNyZWRlbnRpYWwtaWQtZml4dHVyZQ';
   static const String tokenContractId =
       'CDEMOTOKEN12345678901234567890123456789012345678901234567';
 
@@ -189,10 +249,13 @@ final class WalletCreationFixtures {
   }
 
   /// Returns a [OZCreateWalletResult] whose 32-byte key fails the secp256r1 check.
-  static OZCreateWalletResult invalidKeyResult() {
+  static OZCreateWalletResult invalidKeyResult({
+    String contractId = defaultContractId,
+    String credentialId = defaultCredentialId,
+  }) {
     return OZCreateWalletResult(
-      credentialId: defaultCredentialId,
-      contractId: defaultContractId,
+      credentialId: credentialId,
+      contractId: contractId,
       publicKey: Uint8List(32),
       signedTransactionXdr: 'placeholder_xdr',
     );
@@ -215,25 +278,30 @@ final class WalletCreationFixtures {
     String contractId = tokenContractId,
     int amountMinted = 100000000000,
     bool alreadyExisted = false,
-  }) =>
-      DemoTokenResult(
-        tokenContractId: contractId,
-        amountMinted: amountMinted,
-        alreadyExisted: alreadyExisted,
-      );
+  }) => DemoTokenResult(
+    tokenContractId: contractId,
+    amountMinted: amountMinted,
+    alreadyExisted: alreadyExisted,
+  );
 
-  // ---- Flow factory helpers ----
+  static KitConnectionReader _readerFor(
+    WalletOperationsType walletOps,
+    KitConnectionReader? explicitReader,
+  ) {
+    if (explicitReader != null) return explicitReader;
+    if (walletOps is MockWalletOperations) return walletOps.kitConnection.read;
+    if (walletOps is MockSlowWalletOperations) {
+      return walletOps.kitConnection.read;
+    }
+    return () => (contractId: null, credentialId: null);
+  }
 
   /// Builds a [WalletCreationFlow] with no associated state/log references.
-  ///
-  /// Uses a fresh [ProviderContainer] with ephemeral notifiers. Suitable for
-  /// tests that only care about the return value or thrown error.
-  ///
-  /// The container is disposed automatically via [addTearDown] so tests do not
-  /// need to manage its lifecycle explicitly.
   static WalletCreationFlow makeFlow({
     required WalletOperationsType walletOps,
     MockDemoTokenService? tokenService,
+    MainScreenFlow? mainScreenFlow,
+    KitConnectionReader? readConnection,
   }) {
     final container = ProviderContainer();
     addTearDown(container.dispose);
@@ -244,32 +312,49 @@ final class WalletCreationFixtures {
       activityLog: activityLog,
       walletOperations: walletOps,
       demoTokenService: tokenService,
+      mainScreenFlow: mainScreenFlow,
+      readConnection: _readerFor(walletOps, readConnection),
     );
   }
 
   /// Builds a flow with its [DemoStateNotifier] and [ActivityLogNotifier]
   /// exposed so tests can assert on them.
-  ///
-  /// The container is disposed automatically via [addTearDown].
   static FlowTestDeps makeFlowWithDeps({
     required WalletOperationsType walletOps,
     MockDemoTokenService? tokenService,
+    BalanceFetcher? fetchBalance,
+    DisconnectCall? disconnectKit,
+    KitConnectionReader? readConnection,
   }) {
     final container = ProviderContainer();
     addTearDown(container.dispose);
     final demoState = container.read(demoStateProvider.notifier);
     final activityLog = container.read(activityLogProvider.notifier);
+    final reader = _readerFor(walletOps, readConnection);
+    final mainFlow = (fetchBalance != null || disconnectKit != null)
+        ? MainScreenFlow(
+            demoState: demoState,
+            activityLog: activityLog,
+            demoTokenService: tokenService,
+            fetchBalance: fetchBalance,
+            disconnectKit: disconnectKit,
+            readConnection: reader,
+          )
+        : null;
     final flow = WalletCreationFlow(
       demoState: demoState,
       activityLog: activityLog,
       walletOperations: walletOps,
       demoTokenService: tokenService,
+      mainScreenFlow: mainFlow,
+      readConnection: reader,
     );
     return FlowTestDeps(
       flow: flow,
       demoState: demoState,
       activityLog: activityLog,
       container: container,
+      mainScreenFlow: mainFlow,
     );
   }
 }
@@ -285,16 +370,15 @@ final class FlowTestDeps {
     required this.demoState,
     required this.activityLog,
     required this.container,
+    this.mainScreenFlow,
   });
 
   final WalletCreationFlow flow;
   final DemoStateNotifier demoState;
   final ActivityLogNotifier activityLog;
   final ProviderContainer container;
+  final MainScreenFlow? mainScreenFlow;
 
-  /// Convenience accessor for the current [WalletConnectionState].
   WalletConnectionState get state => demoState.currentState;
-
-  /// Convenience accessor for the current log entries.
   List<LogEntry> get logEntries => container.read(activityLogProvider);
 }

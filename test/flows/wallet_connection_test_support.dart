@@ -1,34 +1,59 @@
 /// Shared test support for [WalletConnectionFlow] tests.
 ///
-/// Provides mock implementations of [WalletConnectionOperationsType] and
-/// [CredentialOperationsType], fixture data builders, and helper functions
-/// for assembling test dependencies.
+/// Provides fake kit-connection state and mock implementations of
+/// [WalletConnectionOperationsType] and [CredentialOperationsType], fixture
+/// data builders, and helper functions for assembling test dependencies.
 library;
 
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:smart_account_demo/flows/main_screen_flow.dart';
 import 'package:smart_account_demo/flows/wallet_connection_flow.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
+import 'package:smart_account_demo/token/demo_token_service.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
+
+import 'wallet_creation_test_support.dart' show FakeKitConnection;
+
+export 'wallet_creation_test_support.dart' show FakeKitConnection;
 
 // ---------------------------------------------------------------------------
 // MockWalletConnectionOperations
 // ---------------------------------------------------------------------------
 
 /// Configurable mock for [WalletConnectionOperationsType].
+///
+/// Mutates [kitConnection] inside SDK calls so tests verify real kit
+/// reconciliation independently of [DemoStateNotifier].
 final class MockWalletConnectionOperations
     implements WalletConnectionOperationsType {
+  MockWalletConnectionOperations({FakeKitConnection? kitConnection})
+    : kitConnection = kitConnection ?? FakeKitConnection();
+
+  final FakeKitConnection kitConnection;
+
   OZConnectWalletResult? connectResult;
   Object? connectError;
+  bool clearConnectionOnConnect = false;
+  Future<OZConnectWalletResult?> Function(OZConnectWalletOptions options)?
+  onConnectWallet;
 
   OZAuthenticatePasskeyResult? authenticateResult;
   Object? authenticateError;
+  Future<OZAuthenticatePasskeyResult> Function()? onAuthenticatePasskey;
 
   OZDeployPendingResult? deployResult;
   Object? deployError;
+  KitConnectionSnapshot? connectBeforeDeployThrow;
+  Future<OZDeployPendingResult> Function({
+    required String credentialId,
+    required bool autoFund,
+    String? nativeTokenContract,
+  })?
+  onDeployPending;
 
   int connectCallCount = 0;
   int authenticateCallCount = 0;
@@ -45,14 +70,25 @@ final class MockWalletConnectionOperations
   }) async {
     connectCallCount++;
     lastConnectOptions = options;
+    final hook = onConnectWallet;
+    if (hook != null) return hook(options);
+    if (clearConnectionOnConnect) {
+      kitConnection.clear();
+    }
     final e = connectError;
     if (e != null) throw e;
-    return connectResult;
+    final r = connectResult;
+    if (r is OZConnectWalletConnected) {
+      kitConnection.setConnected(r.contractId, r.credentialId);
+    }
+    return r;
   }
 
   @override
   Future<OZAuthenticatePasskeyResult> authenticatePasskey() async {
     authenticateCallCount++;
+    final hook = onAuthenticatePasskey;
+    if (hook != null) return hook();
     final e = authenticateError;
     if (e != null) throw e;
     final r = authenticateResult;
@@ -75,6 +111,18 @@ final class MockWalletConnectionOperations
     lastDeployCredentialId = credentialId;
     lastDeployAutoFund = autoFund;
     lastDeployNativeTokenContract = nativeTokenContract;
+    final hook = onDeployPending;
+    if (hook != null) {
+      return hook(
+        credentialId: credentialId,
+        autoFund: autoFund,
+        nativeTokenContract: nativeTokenContract,
+      );
+    }
+    final preThrow = connectBeforeDeployThrow;
+    if (preThrow != null && preThrow.contractId != null) {
+      kitConnection.setConnected(preThrow.contractId!, preThrow.credentialId);
+    }
     final e = deployError;
     if (e != null) throw e;
     final r = deployResult;
@@ -84,6 +132,7 @@ final class MockWalletConnectionOperations
         'configured.',
       );
     }
+    kitConnection.setConnected(r.contractId, credentialId);
     return r;
   }
 }
@@ -100,12 +149,8 @@ final class MockCredentialOperations implements CredentialOperationsType {
   Object? deleteError;
   bool deleteResult = true;
 
-  bool isDeployedResult = true;
-  Object? isDeployedError;
-
   int getPendingCallCount = 0;
   int deleteCallCount = 0;
-  int isDeployedCallCount = 0;
 
   String? lastDeletedCredentialId;
 
@@ -124,14 +169,6 @@ final class MockCredentialOperations implements CredentialOperationsType {
     final e = deleteError;
     if (e != null) throw e;
   }
-
-  @override
-  Future<bool> isDeployed() async {
-    isDeployedCallCount++;
-    final e = isDeployedError;
-    if (e != null) throw e;
-    return isDeployedResult;
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -144,10 +181,7 @@ final class WalletConnectionFixtures {
 
   static const String defaultCredentialId =
       'dGVzdC1jcmVkZW50aWFsLWlkLWZpeHR1cmU';
-  // Valid checksummed C-addresses (StrKey.encodeContractId of 32 zero bytes
-  // and 32 one bytes respectively). The previous dummy strings failed
-  // StrKey.isValidContractId after the validator was strengthened to use full
-  // base32+CRC-16 verification.
+  static const String altCredentialId = 'YWx0LWNyZWRlbnRpYWwtaWQtZml4dHVyZQ';
   static const String defaultContractId =
       'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
   static const String altContractId =
@@ -165,67 +199,63 @@ final class WalletConnectionFixtures {
     String credentialId = defaultCredentialId,
     String contractId = defaultContractId,
     bool restoredFromSession = false,
-  }) =>
-      OZConnectWalletConnected(
-        credentialId: credentialId,
-        contractId: contractId,
-        restoredFromSession: restoredFromSession,
-      );
+  }) => OZConnectWalletConnected(
+    credentialId: credentialId,
+    contractId: contractId,
+    restoredFromSession: restoredFromSession,
+  );
 
   /// Returns an [OZConnectWalletAmbiguous] result with two fixture candidates.
   static OZConnectWalletAmbiguous ambiguousResult({
     String credentialId = defaultCredentialId,
     List<String>? candidates,
-  }) =>
-      OZConnectWalletAmbiguous(
-        credentialId: credentialId,
-        candidates: candidates ?? [defaultContractId, altContractId],
-      );
+  }) => OZConnectWalletAmbiguous(
+    credentialId: credentialId,
+    candidates: candidates ?? [defaultContractId, altContractId],
+  );
 
   /// Returns an [OZAuthenticatePasskeyResult] with fixture data.
   static OZAuthenticatePasskeyResult authenticateResult({
     String credentialId = defaultCredentialId,
-  }) =>
-      OZAuthenticatePasskeyResult(
-        credentialId: credentialId,
-        signature: OZWebAuthnSignature(
-          authenticatorData: Uint8List(37),
-          clientData: Uint8List(0),
-          signature: Uint8List(64),
-        ),
-        publicKey: validPublicKey,
-      );
+  }) => OZAuthenticatePasskeyResult(
+    credentialId: credentialId,
+    signature: OZWebAuthnSignature(
+      authenticatorData: Uint8List(37),
+      clientData: Uint8List(0),
+      signature: Uint8List(64),
+    ),
+    publicKey: validPublicKey,
+  );
 
   /// Returns a [OZDeployPendingResult] with fixture data.
   static OZDeployPendingResult deployPendingResult({
     String contractId = defaultContractId,
-  }) =>
-      OZDeployPendingResult(
-        contractId: contractId,
-        signedTransactionXdr: 'placeholder_xdr',
-        transactionHash: 'abc123txhash',
-      );
+  }) => OZDeployPendingResult(
+    contractId: contractId,
+    signedTransactionXdr: 'placeholder_xdr',
+    transactionHash: 'abc123txhash',
+  );
 
   /// Returns a [OZStoredCredential] with fixture data.
   static OZStoredCredential storedCredential({
     String credentialId = defaultCredentialId,
     String? contractId = defaultContractId,
     String? nickname,
-  }) =>
-      OZStoredCredential(
-        credentialId: credentialId,
-        contractId: contractId,
-        publicKey: validPublicKey,
-        nickname: nickname,
-      );
+  }) => OZStoredCredential(
+    credentialId: credentialId,
+    contractId: contractId,
+    publicKey: validPublicKey,
+    nickname: nickname,
+  );
 
-  /// Builds a [WalletConnectionFlow] with no live state references.
-  ///
-  /// Uses a fresh [ProviderContainer] with ephemeral notifiers. Suitable for
-  /// tests that care only about return values or thrown errors.
+  /// Builds a [WalletConnectionFlow] with injected fakes and shared
+  /// [FakeKitConnection].
   static WalletConnectionFlowDeps makeFlow({
     MockWalletConnectionOperations? walletOps,
     MockCredentialOperations? credentialOps,
+    DemoTokenServiceType? demoTokenService,
+    BalanceFetcher? fetchBalance,
+    DisconnectCall? disconnectKit,
   }) {
     final container = ProviderContainer();
     addTearDown(container.dispose);
@@ -233,11 +263,26 @@ final class WalletConnectionFixtures {
     final activityLog = container.read(activityLogProvider.notifier);
     final ops = walletOps ?? MockWalletConnectionOperations();
     final creds = credentialOps ?? MockCredentialOperations();
+    final mainFlow =
+        (demoTokenService != null ||
+            fetchBalance != null ||
+            disconnectKit != null)
+        ? MainScreenFlow(
+            demoState: demoState,
+            activityLog: activityLog,
+            demoTokenService: demoTokenService,
+            fetchBalance: fetchBalance,
+            disconnectKit: disconnectKit,
+            readConnection: ops.kitConnection.read,
+          )
+        : null;
     final flow = WalletConnectionFlow(
       demoState: demoState,
       activityLog: activityLog,
       walletOperations: ops,
       credentialOperations: creds,
+      mainScreenFlow: mainFlow,
+      readConnection: ops.kitConnection.read,
     );
     return WalletConnectionFlowDeps(
       flow: flow,
@@ -246,6 +291,7 @@ final class WalletConnectionFixtures {
       container: container,
       walletOps: ops,
       credentialOps: creds,
+      mainScreenFlow: mainFlow,
     );
   }
 }
@@ -263,6 +309,7 @@ final class WalletConnectionFlowDeps {
     required this.container,
     required this.walletOps,
     required this.credentialOps,
+    this.mainScreenFlow,
   });
 
   final WalletConnectionFlow flow;
@@ -271,7 +318,9 @@ final class WalletConnectionFlowDeps {
   final ProviderContainer container;
   final MockWalletConnectionOperations walletOps;
   final MockCredentialOperations credentialOps;
+  final MainScreenFlow? mainScreenFlow;
 
+  FakeKitConnection get kitConnection => walletOps.kitConnection;
   WalletConnectionState get state => demoState.currentState;
   List<LogEntry> get logEntries => container.read(activityLogProvider);
 }

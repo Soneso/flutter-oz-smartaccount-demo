@@ -13,7 +13,6 @@ import '../util/clipboard.dart';
 import '../util/format_utils.dart';
 import 'button_label.dart';
 import 'loading_label.dart';
-import 'undeployed_wallet_warning_card.dart';
 
 // ---------------------------------------------------------------------------
 // WalletStatusCard
@@ -27,38 +26,26 @@ import 'undeployed_wallet_warning_card.dart';
 /// Layout:
 /// - Contract Address row with a `Copy` button (shows a snackbar on copy).
 /// - Credential ID row (monospace, no copy button per spec).
-/// - [UndeployedWalletWarningCard] when the contract is not yet deployed.
-/// - Balance section (XLM + DEMO) with a `Refresh` / `Refreshing...` button
-///   (only when deployed).
+/// - Balance section (XLM + DEMO) with a `Refresh` / `Refreshing...` button.
 /// - Navigation grid: `Context Rules`, `Transfer`, `Approve`,
-///   `Account Signers` — tappable only when deployed.
+///   `Account Signers`.
 /// - Outlined `Disconnect` button.
 ///
 /// [onRefresh] and [onDisconnect] are async callbacks so the parent can wire
 /// them to [MainScreenFlow] without this widget holding a flow reference.
-/// [onDeployNow] is the deploy-pending callback forwarded to
-/// [UndeployedWalletWarningCard]. The flow handles all error logging; the
-/// warning card handles inline error display internally.
 class WalletStatusCard extends ConsumerWidget {
   /// Creates a [WalletStatusCard].
   const WalletStatusCard({
     required this.onRefresh,
     required this.onDisconnect,
-    required this.onDeployNow,
     super.key,
   });
 
   /// Called when the user taps `Refresh`. Shows "Refreshing..." while running.
   final Future<void> Function() onRefresh;
 
-  /// Called when the user taps `Disconnect`. Delegate clears demo state.
+  /// Called when the user taps `Disconnect`. Delegate reconciles demo state.
   final Future<void> Function() onDisconnect;
-
-  /// Called when the user taps `Deploy Now` in the undeployed warning card.
-  ///
-  /// The caller closes over any credential ID it needs. Errors thrown by this
-  /// callback are caught and displayed inline by [UndeployedWalletWarningCard].
-  final Future<void> Function() onDeployNow;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -84,9 +71,9 @@ class WalletStatusCard extends ConsumerWidget {
             child: Text(
               'Wallet Status',
               style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: colorScheme.onPrimaryContainer,
-                  ),
+                fontWeight: FontWeight.w600,
+                color: colorScheme.onPrimaryContainer,
+              ),
             ),
           ),
           const SizedBox(height: 8),
@@ -108,31 +95,21 @@ class WalletStatusCard extends ConsumerWidget {
             monospace: true,
           ),
 
-          // Undeployed warning (visible only when not deployed).
-          if (state.isConnected && !state.isDeployed) ...[
-            const SizedBox(height: 12),
-            UndeployedWalletWarningCard(
-              onDeployNow: onDeployNow,
-            ),
-          ],
+          // Balance section.
+          const SizedBox(height: 12),
+          Divider(color: colorScheme.onPrimaryContainer.withAlpha(40)),
+          const SizedBox(height: 8),
+          _BalanceSection(
+            xlmBalance: state.xlmBalance,
+            demoBalance: state.demoTokenBalance,
+            onRefresh: onRefresh,
+          ),
+          const SizedBox(height: 12),
+          Divider(color: colorScheme.onPrimaryContainer.withAlpha(40)),
+          const SizedBox(height: 8),
 
-          // Balance section (only when deployed).
-          if (state.isDeployed) ...[
-            const SizedBox(height: 12),
-            Divider(color: colorScheme.onPrimaryContainer.withAlpha(40)),
-            const SizedBox(height: 8),
-            _BalanceSection(
-              xlmBalance: state.xlmBalance,
-              demoBalance: state.demoTokenBalance,
-              onRefresh: onRefresh,
-            ),
-            const SizedBox(height: 12),
-            Divider(color: colorScheme.onPrimaryContainer.withAlpha(40)),
-            const SizedBox(height: 8),
-
-            // Navigation grid — enabled only when deployed.
-            const _DeployedNavigationGrid(),
-          ],
+          // Navigation grid.
+          const _DeployedNavigationGrid(),
 
           const SizedBox(height: 8),
 
@@ -146,11 +123,7 @@ class WalletStatusCard extends ConsumerWidget {
   }
 
   Future<void> _copyContractAddress(BuildContext context, String address) {
-    return copyAndToast(
-      context,
-      address,
-      message: 'Contract address copied',
-    );
+    return copyAndToast(context, address, message: 'Contract address copied');
   }
 
   /// Truncates a contract address to 12 chars at each end with "..." in the
@@ -183,18 +156,18 @@ class _AddressRow extends StatelessWidget {
         Text(
           label,
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: colorScheme.onPrimaryContainer.withAlpha(180),
-                fontWeight: FontWeight.w500,
-              ),
+            color: colorScheme.onPrimaryContainer.withAlpha(180),
+            fontWeight: FontWeight.w500,
+          ),
         ),
         const SizedBox(width: 6),
         Expanded(
           child: Text(
             value,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  fontFamily: 'monospace',
-                  color: colorScheme.onPrimaryContainer,
-                ),
+              fontFamily: 'monospace',
+              color: colorScheme.onPrimaryContainer,
+            ),
             overflow: TextOverflow.ellipsis,
             maxLines: 1,
           ),
@@ -239,18 +212,18 @@ class _LabelValueRow extends StatelessWidget {
         Text(
           label,
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: colorScheme.onPrimaryContainer.withAlpha(180),
-                fontWeight: FontWeight.w500,
-              ),
+            color: colorScheme.onPrimaryContainer.withAlpha(180),
+            fontWeight: FontWeight.w500,
+          ),
         ),
         const SizedBox(width: 6),
         Expanded(
           child: Text(
             value,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  fontFamily: monospace ? 'monospace' : null,
-                  color: colorScheme.onPrimaryContainer,
-                ),
+              fontFamily: monospace ? 'monospace' : null,
+              color: colorScheme.onPrimaryContainer,
+            ),
             overflow: TextOverflow.ellipsis,
             maxLines: 2,
           ),
@@ -357,8 +330,9 @@ class _BalanceSectionState extends State<_BalanceSection> {
               ),
             ),
             IconButton(
-              tooltip:
-                  _isRefreshing ? 'Refreshing balances' : 'Refresh balances',
+              tooltip: _isRefreshing
+                  ? 'Refreshing balances'
+                  : 'Refresh balances',
               onPressed: _isRefreshing ? null : _handleRefresh,
               icon: _isRefreshing
                   ? SizedBox(

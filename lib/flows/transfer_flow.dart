@@ -205,12 +205,12 @@ final class TransferFlow with MultiSignerRegistrar {
     required MultiSignerManagerType multiSignerManager,
     required ContextRuleManagerType contextRuleManager,
     MainScreenFlow? mainScreenFlow,
-  })  : _demoState = demoState,
-        _activityLog = activityLog,
-        _transactionOperations = transactionOperations,
-        _multiSignerManager = multiSignerManager,
-        _contextRuleManager = contextRuleManager,
-        _mainScreenFlow = mainScreenFlow;
+  }) : _demoState = demoState,
+       _activityLog = activityLog,
+       _transactionOperations = transactionOperations,
+       _multiSignerManager = multiSignerManager,
+       _contextRuleManager = contextRuleManager,
+       _mainScreenFlow = mainScreenFlow;
 
   final DemoStateNotifier _demoState;
   final ActivityLogNotifier _activityLog;
@@ -286,11 +286,13 @@ final class TransferFlow with MultiSignerRegistrar {
         'Transferring $amount $tokenLabel to $shortRecipient...',
       );
 
-      final result = await _transactionOperations.transfer(
-        tokenContract: tokenContract,
-        recipient: recipient,
-        amount: amount,
-        decimals: _transferDecimals(tokenContract),
+      final result = await withReadableRuleErrors(
+        () => _transactionOperations.transfer(
+          tokenContract: tokenContract,
+          recipient: recipient,
+          amount: amount,
+          decimals: _transferDecimals(tokenContract),
+        ),
       );
 
       if (!result.success) {
@@ -351,12 +353,14 @@ final class TransferFlow with MultiSignerRegistrar {
         '(${selectedSigners.length} signer(s))',
       );
 
-      final result = await _multiSignerManager.multiSignerTransfer(
-        tokenContract: tokenContract,
-        recipient: recipient,
-        amount: amount,
-        selectedSigners: selectedSigners,
-        decimals: _transferDecimals(tokenContract),
+      final result = await withReadableRuleErrors(
+        () => _multiSignerManager.multiSignerTransfer(
+          tokenContract: tokenContract,
+          recipient: recipient,
+          amount: amount,
+          selectedSigners: selectedSigners,
+          decimals: _transferDecimals(tokenContract),
+        ),
       );
 
       if (!result.success) {
@@ -467,8 +471,7 @@ final class TransferFlow with MultiSignerRegistrar {
   /// transports (enabling cross-device authentication).
   Future<List<OZSelectedSigner>> buildSelectedSigners(
     List<SignerInfo> signers,
-  ) =>
-      SelectedSignerBuilder.fromInfos(signers, storage: _demoState.storage);
+  ) => SelectedSignerBuilder.fromInfos(signers, storage: _demoState.storage);
 
   // -------------------------------------------------------------------------
   // Public: resolveTokenContract
@@ -665,7 +668,10 @@ final class TransferFlow with MultiSignerRegistrar {
     List<OZParsedContextRule> rules, {
     String? connectedCredentialId,
   }) {
-    return extractSignerInfos(rules, connectedCredentialId: connectedCredentialId);
+    return extractSignerInfos(
+      rules,
+      connectedCredentialId: connectedCredentialId,
+    );
   }
 }
 

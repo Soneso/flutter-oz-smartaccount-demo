@@ -1,22 +1,17 @@
 /// Tests for [WalletCreationFlow].
 ///
-/// Strategy:
-/// - Username validation: empty, whitespace-only, and trimming behaviour.
-/// - Happy path: autoSubmit producing [WalletCreationResult].
-/// - DEMO token mint paths: mint triggered, mint skipped (no service), mint
-///   failure is non-fatal (flow still returns a result).
-/// - Error paths: user cancellation, SDK network error, concurrent call guard,
-///   WebAuthn key format check.
-/// - [safeUserNameForLog] truncation and redaction.
-/// - [WalletCreationError.actionableMessage] formatting.
-///
-/// No network or platform services are used. All SDK operations are mocked via
-/// [WalletOperationsType] and [DemoTokenServiceType] test doubles.
+/// Covers username validation, auto-deploy and build-only creation (while
+/// disconnected and while already connected), confirmed funding/key-format
+/// failures, unchanged older-connection failures, WebAuthn cancellation
+/// reconciliation and propagation (including balance refresh and DEMO mint),
+/// DEMO token minting, shared connection-lock ownership, fast-fail concurrent
+/// creation guard, and formatting.
 library;
 
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:smart_account_demo/config/demo_config.dart' as config;
 import 'package:smart_account_demo/flows/wallet_creation_flow.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
@@ -34,29 +29,25 @@ void main() {
       final flow = WalletCreationFixtures.makeFlow(walletOps: ops);
 
       await expectLater(
-        flow.createWallet(
-          username: '',
-          autoSubmit: true,
-        ),
+        flow.createWallet(username: '', autoSubmit: true),
         throwsA(isA<WalletCreationError>()),
       );
       expect(ops.callCount, equals(0));
     });
 
-    test('whitespace-only username throws invalidUsername, SDK never called',
-        () async {
-      final ops = MockWalletOperations();
-      final flow = WalletCreationFixtures.makeFlow(walletOps: ops);
+    test(
+      'whitespace-only username throws invalidUsername, SDK never called',
+      () async {
+        final ops = MockWalletOperations();
+        final flow = WalletCreationFixtures.makeFlow(walletOps: ops);
 
-      await expectLater(
-        flow.createWallet(
-          username: '   ',
-          autoSubmit: true,
-        ),
-        throwsA(isA<WalletCreationError>()),
-      );
-      expect(ops.callCount, equals(0));
-    });
+        await expectLater(
+          flow.createWallet(username: '   ', autoSubmit: true),
+          throwsA(isA<WalletCreationError>()),
+        );
+        expect(ops.callCount, equals(0));
+      },
+    );
 
     test('whitespace-only username error is invalidUsername variant', () async {
       final ops = MockWalletOperations();
@@ -64,10 +55,7 @@ void main() {
 
       WalletCreationError? thrown;
       try {
-        await flow.createWallet(
-          username: '   ',
-          autoSubmit: true,
-        );
+        await flow.createWallet(username: '   ', autoSubmit: true);
       } on WalletCreationError catch (e) {
         thrown = e;
       }
@@ -80,10 +68,7 @@ void main() {
         ..result = WalletCreationFixtures.validSdkResult();
       final flow = WalletCreationFixtures.makeFlow(walletOps: ops);
 
-      await flow.createWallet(
-        username: '  Alice  ',
-        autoSubmit: true,
-      );
+      await flow.createWallet(username: '  Alice  ', autoSubmit: true);
 
       expect(ops.lastUserName, equals('Alice'));
     });
@@ -93,23 +78,19 @@ void main() {
         ..result = WalletCreationFixtures.validSdkResult();
       final flow = WalletCreationFixtures.makeFlow(walletOps: ops);
 
-      await flow.createWallet(
-        username: 'user_123',
-        autoSubmit: true,
-      );
+      await flow.createWallet(username: 'user_123', autoSubmit: true);
 
       expect(ops.lastUserName, equals('user_123'));
     });
   });
 
   // -------------------------------------------------------------------------
-  // Happy path
+  // Happy path and build-only creation
   // -------------------------------------------------------------------------
 
   group('WalletCreationFlow — happy path', () {
-    test(
-        'autoSubmit=true: DemoState connected, result isDeployed, '
-        'autoFund passed to SDK', () async {
+    test('autoSubmit=true: DemoState reconciled from kit, transactionHash '
+        'returned, autoFund passed to SDK', () async {
       final ops = MockWalletOperations()
         ..result = WalletCreationFixtures.validSdkResult();
       final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
@@ -119,13 +100,17 @@ void main() {
         autoSubmit: true,
       );
 
-      expect(result.isDeployed, isTrue);
-      expect(result.contractAddress, isNotEmpty);
-      expect(result.credentialId, isNotEmpty);
+      expect(result.transactionHash, equals('abc123txhash'));
+      expect(result.laterStepError, isNull);
+      expect(result.contractAddress, WalletCreationFixtures.defaultContractId);
+      expect(result.credentialId, WalletCreationFixtures.defaultCredentialId);
       expect(deps.state.isConnected, isTrue);
-      expect(deps.state.isDeployed, isTrue);
+      expect(deps.state.contractId, WalletCreationFixtures.defaultContractId);
+      expect(
+        deps.state.credentialId,
+        WalletCreationFixtures.defaultCredentialId,
+      );
       expect(ops.lastAutoSubmit, isTrue);
-      // autoFund mirrors autoSubmit — should be true when autoSubmit is true.
       expect(ops.lastAutoFund, isTrue);
       expect(ops.lastNativeTokenContract, isNotNull);
       expect(
@@ -138,33 +123,119 @@ void main() {
       );
     });
 
-    test('autoSubmit=false: DemoState connected but isDeployed=false', () async {
+    test('autoSubmit=false while disconnected: remains disconnected, skips '
+        'balance refresh and mint, returns pending result', () async {
+      var balanceFetchCount = 0;
       final ops = MockWalletOperations()
         ..result = WalletCreationFixtures.validSdkResult(deployed: false);
-      final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+      final tokenSvc = MockDemoTokenService()
+        ..result = WalletCreationFixtures.tokenResult();
+      final deps = WalletCreationFixtures.makeFlowWithDeps(
+        walletOps: ops,
+        tokenService: tokenSvc,
+        fetchBalance:
+            ({
+              required String contract,
+              required String account,
+              required String rpcUrl,
+            }) async {
+              balanceFetchCount++;
+              return BigInt.from(100000000);
+            },
+      );
 
       final result = await deps.flow.createWallet(
         username: 'Pending User',
         autoSubmit: false,
       );
 
-      expect(result.isDeployed, isFalse);
-      expect(deps.state.isConnected, isTrue);
-      expect(deps.state.isDeployed, isFalse);
-      // autoFund mirrors autoSubmit — should be false when autoSubmit is false.
+      expect(result.contractAddress, WalletCreationFixtures.defaultContractId);
+      expect(result.credentialId, WalletCreationFixtures.defaultCredentialId);
+      expect(result.transactionHash, isNull);
+      expect(result.laterStepError, isNull);
+      expect(result.xlmBalance, isNull);
+      expect(result.demoTokenBalance, isNull);
+      expect(deps.state.isConnected, isFalse);
+      expect(deps.state.contractId, isNull);
       expect(ops.lastAutoFund, isFalse);
       expect(ops.lastNativeTokenContract, isNull);
+      expect(balanceFetchCount, 0);
+      expect(tokenSvc.callCount, 0);
     });
+
+    test('autoSubmit=false while already connected: preserves existing wallet '
+        'and balances, does not copy them into pending result', () async {
+      var balanceFetchCount = 0;
+      final ops = MockWalletOperations()
+        ..kitConnection.setConnected(
+          WalletCreationFixtures.altContractId,
+          WalletCreationFixtures.altCredentialId,
+        )
+        ..result = WalletCreationFixtures.validSdkResult(deployed: false);
+      final tokenSvc = MockDemoTokenService()
+        ..result = WalletCreationFixtures.tokenResult();
+      final deps = WalletCreationFixtures.makeFlowWithDeps(
+        walletOps: ops,
+        tokenService: tokenSvc,
+        fetchBalance:
+            ({
+              required String contract,
+              required String account,
+              required String rpcUrl,
+            }) async {
+              balanceFetchCount++;
+              return BigInt.from(100000000);
+            },
+      );
+      deps.demoState.applyConnection(
+        WalletCreationFixtures.altContractId,
+        WalletCreationFixtures.altCredentialId,
+      );
+      deps.demoState.updateXlmBalance('99.0');
+      deps.demoState.updateDemoTokenBalance('5000.0');
+
+      final result = await deps.flow.createWallet(
+        username: 'Second Pending',
+        autoSubmit: false,
+      );
+
+      // Existing connection and balances are untouched.
+      expect(deps.state.isConnected, isTrue);
+      expect(deps.state.contractId, WalletCreationFixtures.altContractId);
+      expect(deps.state.credentialId, WalletCreationFixtures.altCredentialId);
+      expect(deps.state.xlmBalance, '99.0');
+      expect(deps.state.demoTokenBalance, '5000.0');
+      // Pending result has no balances copied from the older wallet.
+      expect(result.contractAddress, WalletCreationFixtures.defaultContractId);
+      expect(result.transactionHash, isNull);
+      expect(result.laterStepError, isNull);
+      expect(result.xlmBalance, isNull);
+      expect(result.demoTokenBalance, isNull);
+      expect(balanceFetchCount, 0);
+      expect(tokenSvc.callCount, 0);
+    });
+
+    test(
+      'returned result alone does not fabricate connection if kit did not connect',
+      () async {
+        final ops = MockWalletOperations()
+          ..connectOnAutoSubmit = false
+          ..result = WalletCreationFixtures.validSdkResult();
+        final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+
+        await deps.flow.createWallet(username: 'NoConnect', autoSubmit: true);
+
+        expect(deps.state.isConnected, isFalse);
+        expect(deps.state.contractId, isNull);
+      },
+    );
 
     test('autoSubmit=false: nativeTokenContract not passed to SDK', () async {
       final ops = MockWalletOperations()
-        ..result = WalletCreationFixtures.validSdkResult();
+        ..result = WalletCreationFixtures.validSdkResult(deployed: false);
       final flow = WalletCreationFixtures.makeFlow(walletOps: ops);
 
-      await flow.createWallet(
-        username: 'Bob',
-        autoSubmit: false,
-      );
+      await flow.createWallet(username: 'Bob', autoSubmit: false);
 
       expect(ops.lastNativeTokenContract, isNull);
     });
@@ -174,10 +245,7 @@ void main() {
         ..result = WalletCreationFixtures.validSdkResult();
       final flow = WalletCreationFixtures.makeFlow(walletOps: ops);
 
-      await flow.createWallet(
-        username: 'Funded',
-        autoSubmit: true,
-      );
+      await flow.createWallet(username: 'Funded', autoSubmit: true);
 
       expect(ops.lastNativeTokenContract, isNotNull);
       expect(ops.lastNativeTokenContract, isNotEmpty);
@@ -188,41 +256,9 @@ void main() {
         ..result = WalletCreationFixtures.validSdkResult();
       final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
 
-      await deps.flow.createWallet(
-        username: 'Karl',
-        autoSubmit: true,
-      );
+      await deps.flow.createWallet(username: 'Karl', autoSubmit: true);
 
-      expect(
-        deps.logEntries.any((e) => e.level == LogLevel.success),
-        isTrue,
-      );
-    });
-
-    test('result carries transactionHash from SDK when deployed', () async {
-      final ops = MockWalletOperations()
-        ..result = WalletCreationFixtures.validSdkResult();
-      final flow = WalletCreationFixtures.makeFlow(walletOps: ops);
-
-      final result = await flow.createWallet(
-        username: 'TxHashUser',
-        autoSubmit: true,
-      );
-
-      expect(result.transactionHash, equals('abc123txhash'));
-    });
-
-    test('result transactionHash is null when not deployed', () async {
-      final ops = MockWalletOperations()
-        ..result = WalletCreationFixtures.validSdkResult(deployed: false);
-      final flow = WalletCreationFixtures.makeFlow(walletOps: ops);
-
-      final result = await flow.createWallet(
-        username: 'PendingTx',
-        autoSubmit: false,
-      );
-
-      expect(result.transactionHash, isNull);
+      expect(deps.logEntries.any((e) => e.level == LogLevel.success), isTrue);
     });
   });
 
@@ -241,10 +277,7 @@ void main() {
         tokenService: tokenSvc,
       );
 
-      await deps.flow.createWallet(
-        username: 'Carol',
-        autoSubmit: true,
-      );
+      await deps.flow.createWallet(username: 'Carol', autoSubmit: true);
 
       expect(tokenSvc.callCount, equals(1));
       expect(
@@ -263,10 +296,7 @@ void main() {
         tokenService: tokenSvc,
       );
 
-      await flow.createWallet(
-        username: 'Dave',
-        autoSubmit: false,
-      );
+      await flow.createWallet(username: 'Dave', autoSubmit: false);
 
       expect(tokenSvc.callCount, equals(0));
     });
@@ -284,132 +314,258 @@ void main() {
       expect(result.contractAddress, isNotEmpty);
     });
 
-    test('mint failure is non-fatal: flow returns result and logs error',
-        () async {
-      final ops = MockWalletOperations()
-        ..result = WalletCreationFixtures.validSdkResult();
-      final tokenSvc = MockDemoTokenService()
-        ..error = MockMintError();
-      final deps = WalletCreationFixtures.makeFlowWithDeps(
-        walletOps: ops,
-        tokenService: tokenSvc,
-      );
+    test(
+      'mint failure is non-fatal: flow returns result and logs error',
+      () async {
+        final ops = MockWalletOperations()
+          ..result = WalletCreationFixtures.validSdkResult();
+        final tokenSvc = MockDemoTokenService()..error = MockMintError();
+        final deps = WalletCreationFixtures.makeFlowWithDeps(
+          walletOps: ops,
+          tokenService: tokenSvc,
+        );
 
-      final result = await deps.flow.createWallet(
-        username: 'MintFail',
-        autoSubmit: true,
-      );
+        final result = await deps.flow.createWallet(
+          username: 'MintFail',
+          autoSubmit: true,
+        );
 
-      // Wallet creation succeeded despite mint failure.
-      expect(result.contractAddress, isNotEmpty);
-      expect(result.isDeployed, isTrue);
-      // demoTokenBalance is null because mint failed.
-      expect(result.demoTokenBalance, isNull);
-      // Wallet state committed correctly.
-      expect(deps.state.isConnected, isTrue);
-      // Error logged.
-      expect(
-        deps.logEntries.any((e) => e.level == LogLevel.error),
-        isTrue,
-      );
-    });
+        expect(result.contractAddress, isNotEmpty);
+        expect(result.transactionHash, equals('abc123txhash'));
+        expect(result.laterStepError, isNull);
+        expect(result.demoTokenBalance, isNull);
+        expect(deps.state.isConnected, isTrue);
+        expect(deps.logEntries.any((e) => e.level == LogLevel.error), isTrue);
+      },
+    );
   });
 
   // -------------------------------------------------------------------------
-  // Error paths
+  // Confirmed later failures
   // -------------------------------------------------------------------------
 
-  group('WalletCreationFlow — error paths', () {
-    test('user cancels passkey: userCanceled error, neutral log entry', () async {
+  group('WalletCreationFlow: confirmed later failures', () {
+    test('funding failure after new contract connects returns laterStepError '
+        'with kit IDs, 0.0 XLM, null DEMO/txHash, and single log', () async {
       final ops = MockWalletOperations()
+        ..connectBeforeThrow = (
+          contractId: WalletCreationFixtures.defaultContractId,
+          credentialId: WalletCreationFixtures.defaultCredentialId,
+        )
+        ..error = SmartAccountTransactionException.submissionFailed(
+          'Friendbot funding failed',
+        );
+      final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+
+      final result = await deps.flow.createWallet(
+        username: 'FundedFail',
+        autoSubmit: true,
+      );
+
+      expect(result.contractAddress, WalletCreationFixtures.defaultContractId);
+      expect(result.credentialId, WalletCreationFixtures.defaultCredentialId);
+      expect(result.transactionHash, isNull);
+      expect(result.xlmBalance, '0.0');
+      expect(result.demoTokenBalance, isNull);
+      expect(
+        result.laterStepError,
+        'Deployment confirmed. A later step failed: '
+        'Transaction submission failed: Friendbot funding failed',
+      );
+      expect(deps.state.isConnected, isTrue);
+      expect(deps.state.contractId, WalletCreationFixtures.defaultContractId);
+      final errorLogs = deps.logEntries
+          .where((e) => e.level == LogLevel.error)
+          .toList();
+      expect(errorLogs, hasLength(1));
+      expect(errorLogs.single.message, equals(result.laterStepError));
+    });
+
+    test(
+      'failure preserving an unchanged older wallet is NOT classified as '
+      'confirmed; throws creationFailed and preserves older connection',
+      () async {
+        final ops = MockWalletOperations()
+          ..kitConnection.setConnected(
+            WalletCreationFixtures.altContractId,
+            WalletCreationFixtures.altCredentialId,
+          )
+          ..error = MockNetworkError();
+        final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+        deps.demoState.applyConnection(
+          WalletCreationFixtures.altContractId,
+          WalletCreationFixtures.altCredentialId,
+        );
+        deps.demoState.updateXlmBalance('75.0');
+
+        WalletCreationError? thrown;
+        try {
+          await deps.flow.createWallet(username: 'FailOld', autoSubmit: true);
+        } on WalletCreationError catch (e) {
+          thrown = e;
+        }
+
+        expect(thrown, isNotNull);
+        expect(thrown!.isUserCanceled, isFalse);
+        expect(deps.state.isConnected, isTrue);
+        expect(deps.state.contractId, WalletCreationFixtures.altContractId);
+        expect(deps.state.xlmBalance, '75.0');
+        expect(
+          deps.logEntries.any(
+            (e) => e.message.contains('Deployment confirmed'),
+          ),
+          isFalse,
+        );
+      },
+    );
+  });
+
+  // -------------------------------------------------------------------------
+  // Error paths and cancellation
+  // -------------------------------------------------------------------------
+
+  group('WalletCreationFlow: error paths and cancellation', () {
+    test(
+      'user cancels passkey: userCanceled error, neutral log entry',
+      () async {
+        final ops = MockWalletOperations()..error = makeCancelledError();
+        final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+
+        WalletCreationError? thrownError;
+        try {
+          await deps.flow.createWallet(username: 'Frank', autoSubmit: true);
+        } on WalletCreationError catch (e) {
+          thrownError = e;
+        }
+
+        expect(thrownError, isA<WalletCreationError>());
+        expect(thrownError!.isUserCanceled, isTrue);
+        expect(
+          deps.logEntries.any(
+            (e) =>
+                e.message.toLowerCase().contains('cancel') &&
+                e.level == LogLevel.info,
+          ),
+          isTrue,
+        );
+        expect(deps.logEntries.any((e) => e.level == LogLevel.error), isFalse);
+      },
+    );
+
+    test('WebAuthnCancelled after fake confirmation reconciles first, maps to '
+        'userCanceled, and logs no error', () async {
+      final ops = MockWalletOperations()
+        ..connectBeforeThrow = (
+          contractId: WalletCreationFixtures.defaultContractId,
+          credentialId: WalletCreationFixtures.defaultCredentialId,
+        )
         ..error = makeCancelledError();
       final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
 
       WalletCreationError? thrownError;
       try {
         await deps.flow.createWallet(
-          username: 'Frank',
+          username: 'CancelAfterConfirm',
           autoSubmit: true,
         );
       } on WalletCreationError catch (e) {
         thrownError = e;
       }
 
-      expect(thrownError, isA<WalletCreationError>());
-      // The thrown error must be the userCanceled variant.
-      expect(
-        thrownError!.actionableMessage.toLowerCase(),
-        contains('cancel'),
-      );
-      // User cancellation must be logged at info (neutral), not error.
-      expect(
-        deps.logEntries.any(
-          (e) =>
-              e.message.toLowerCase().contains('cancel') &&
-              e.level == LogLevel.info,
-        ),
-        isTrue,
-      );
-      // No error-level entries for a user cancellation.
-      expect(
-        deps.logEntries.any((e) => e.level == LogLevel.error),
-        isFalse,
-        reason: 'User cancellation should not produce an error log entry',
-      );
+      expect(thrownError, isNotNull);
+      expect(thrownError!.isUserCanceled, isTrue);
+      expect(deps.state.isConnected, isTrue);
+      expect(deps.state.contractId, WalletCreationFixtures.defaultContractId);
+      expect(deps.logEntries.any((e) => e.level == LogLevel.error), isFalse);
     });
 
-    test('SDK network error: creationFailed wraps error, error logged', () async {
+    test('WebAuthnCancelled during balance refresh is not swallowed', () async {
       final ops = MockWalletOperations()
-        ..error = MockNetworkError();
-      final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+        ..result = WalletCreationFixtures.validSdkResult();
+      final deps = WalletCreationFixtures.makeFlowWithDeps(
+        walletOps: ops,
+        fetchBalance:
+            ({
+              required String contract,
+              required String account,
+              required String rpcUrl,
+            }) async {
+              throw makeCancelledError();
+            },
+      );
 
       WalletCreationError? thrownError;
       try {
         await deps.flow.createWallet(
-          username: 'Grace',
+          username: 'CancelBalance',
           autoSubmit: true,
         );
       } on WalletCreationError catch (e) {
         thrownError = e;
       }
 
-      expect(thrownError, isA<WalletCreationError>());
-      expect(thrownError!.actionableMessage, isNotEmpty);
-      expect(deps.state.isConnected, isFalse);
-      expect(
-        deps.logEntries.any((e) => e.level == LogLevel.error),
-        isTrue,
+      expect(thrownError, isNotNull);
+      expect(thrownError!.isUserCanceled, isTrue);
+      expect(deps.logEntries.any((e) => e.level == LogLevel.error), isFalse);
+    });
+
+    test('WebAuthnCancelled during DEMO mint is not swallowed', () async {
+      final ops = MockWalletOperations()
+        ..result = WalletCreationFixtures.validSdkResult();
+      final tokenSvc = MockDemoTokenService()..error = makeCancelledError();
+      final deps = WalletCreationFixtures.makeFlowWithDeps(
+        walletOps: ops,
+        tokenService: tokenSvc,
       );
+
+      WalletCreationError? thrownError;
+      try {
+        await deps.flow.createWallet(username: 'CancelMint', autoSubmit: true);
+      } on WalletCreationError catch (e) {
+        thrownError = e;
+      }
+
+      expect(thrownError, isNotNull);
+      expect(thrownError!.isUserCanceled, isTrue);
+      expect(deps.logEntries.any((e) => e.level == LogLevel.error), isFalse);
     });
 
     test(
-        'concurrent createWallet call throws creationFailed with '
-        '"already in progress"', () async {
-      // MockSlowWalletOperations suspends until the completer is completed.
-      // This avoids wall-clock timing dependencies that cause CI flakiness.
+      'SDK network error: creationFailed wraps error, error logged',
+      () async {
+        final ops = MockWalletOperations()..error = MockNetworkError();
+        final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+
+        WalletCreationError? thrownError;
+        try {
+          await deps.flow.createWallet(username: 'Grace', autoSubmit: true);
+        } on WalletCreationError catch (e) {
+          thrownError = e;
+        }
+
+        expect(thrownError, isA<WalletCreationError>());
+        expect(thrownError!.actionableMessage, isNotEmpty);
+        expect(deps.state.isConnected, isFalse);
+        expect(deps.logEntries.any((e) => e.level == LogLevel.error), isTrue);
+      },
+    );
+
+    test('concurrent createWallet call throws creationFailed with '
+        '"already in progress" immediately outside the lock', () async {
       final completer = Completer<OZCreateWalletResult>();
       final ops = MockSlowWalletOperations(completer: completer);
       final flow = WalletCreationFixtures.makeFlow(walletOps: ops);
 
       WalletCreationError? secondCallError;
 
-      // Launch the first call. It will suspend inside the mock awaiting the
-      // completer, setting _isCreating = true before yielding.
       final firstFuture = flow.createWallet(
         username: 'Alice',
         autoSubmit: true,
       );
-
-      // Flush microtasks so the first call enters the async body and sets
-      // _isCreating = true before the second call is issued.
       await Future<void>.microtask(() {});
 
-      // Second call must throw creationFailed immediately.
       try {
-        await flow.createWallet(
-          username: 'Bob',
-          autoSubmit: true,
-        );
+        await flow.createWallet(username: 'Bob', autoSubmit: true);
       } on WalletCreationError catch (e) {
         secondCallError = e;
       }
@@ -420,73 +576,153 @@ void main() {
         contains('already in progress'),
       );
 
-      // Complete the completer so the first call can finish cleanly.
       completer.complete(WalletCreationFixtures.validSdkResult());
       await firstFuture;
     });
+
+    test(
+      'createWallet holds the shared connection lock across SDK creation and '
+      'DEMO token provisioning ahead of disconnect',
+      () async {
+        final createEntered = Completer<void>();
+        final createGate = Completer<void>();
+        final mintEntered = Completer<void>();
+        final mintGate = Completer<void>();
+        var disconnectEntered = false;
+
+        final ops = MockWalletOperations();
+        ops.onCreateWallet =
+            ({
+              required String userName,
+              required bool autoSubmit,
+              required bool autoFund,
+              String? nativeTokenContract,
+            }) async {
+              createEntered.complete();
+              await createGate.future;
+              final res = WalletCreationFixtures.validSdkResult();
+              ops.kitConnection.setConnected(res.contractId, res.credentialId);
+              return res;
+            };
+
+        final tokenSvc = MockDemoTokenService()
+          ..onEnsureAndMint = (_) async {
+            mintEntered.complete();
+            await mintGate.future;
+            return WalletCreationFixtures.tokenResult();
+          };
+
+        final deps = WalletCreationFixtures.makeFlowWithDeps(
+          walletOps: ops,
+          tokenService: tokenSvc,
+          fetchBalance:
+              ({
+                required String contract,
+                required String account,
+                required String rpcUrl,
+              }) async {
+                if (contract == config.nativeTokenContract) {
+                  return BigInt.from(1000000000); // 100 XLM
+                }
+                return BigInt.from(5000000000); // 500 DEMO
+              },
+          disconnectKit: () async {
+            disconnectEntered = true;
+            ops.kitConnection.clear();
+          },
+        );
+
+        final createFuture = deps.flow.createWallet(
+          username: 'LockOwner',
+          autoSubmit: true,
+        );
+        await createEntered.future;
+
+        // Disconnect queues behind createWallet while the SDK call runs.
+        final disconnectFuture = deps.mainScreenFlow!.disconnect();
+        await Future<void>.microtask(() {});
+        await Future<void>.microtask(() {});
+        expect(disconnectEntered, isFalse);
+
+        // Complete creation: lock must remain held through DEMO provisioning.
+        createGate.complete();
+        await mintEntered.future;
+        await Future<void>.microtask(() {});
+        await Future<void>.microtask(() {});
+        expect(disconnectEntered, isFalse);
+        expect(deps.state.isConnected, isTrue);
+
+        // Complete provisioning: createWallet finishes with provisioned
+        // balances before disconnect runs and clears DemoState.
+        mintGate.complete();
+        final result = await createFuture;
+        expect(
+          result.contractAddress,
+          WalletCreationFixtures.defaultContractId,
+        );
+        expect(result.xlmBalance, '100');
+        expect(result.demoTokenBalance, '500');
+
+        await disconnectFuture;
+        expect(disconnectEntered, isTrue);
+        expect(deps.state.isConnected, isFalse);
+      },
+    );
   });
 
   // -------------------------------------------------------------------------
   // SF-4-1 regression: typed-only cancel detection
   // -------------------------------------------------------------------------
 
-  group('_mapCreationError typed-only cancel detection', () {
+  group('WalletCreationFlow: typed-only cancel detection', () {
     test(
-        'SDK error with "operation not allowed" substring maps to creationFailed '
-        '(not userCanceled)', () async {
-      final ops = MockWalletOperations()
-        ..error = Exception('operation not allowed by policy');
-      final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+      'SDK error with "operation not allowed" substring maps to creationFailed '
+      '(not userCanceled)',
+      () async {
+        final ops = MockWalletOperations()
+          ..error = Exception('operation not allowed by policy');
+        final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
 
-      WalletCreationError? thrownError;
-      try {
-        await deps.flow.createWallet(
-          username: 'ZeroDay',
-          autoSubmit: true,
-        );
-      } on WalletCreationError catch (e) {
-        thrownError = e;
-      }
+        WalletCreationError? thrownError;
+        try {
+          await deps.flow.createWallet(username: 'ZeroDay', autoSubmit: true);
+        } on WalletCreationError catch (e) {
+          thrownError = e;
+        }
 
-      expect(thrownError, isA<WalletCreationError>());
-      // Must be classified as creationFailed, not userCanceled.
-      expect(thrownError!.isUserCanceled, isFalse);
-      // The error banner path should be taken, not the cancelled banner path.
-      expect(thrownError.actionableMessage, isNot(contains('cancel')));
-    });
+        expect(thrownError, isA<WalletCreationError>());
+        expect(thrownError!.isUserCanceled, isFalse);
+        expect(thrownError.actionableMessage, isNot(contains('cancel')));
+      },
+    );
 
     test(
-        'SDK error with "transaction aborted" substring maps to creationFailed '
-        '(not userCanceled)', () async {
-      final ops = MockWalletOperations()
-        ..error = Exception('transaction aborted by RPC node');
-      final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+      'SDK error with "transaction aborted" substring maps to creationFailed '
+      '(not userCanceled)',
+      () async {
+        final ops = MockWalletOperations()
+          ..error = Exception('transaction aborted by RPC node');
+        final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
 
-      WalletCreationError? thrownError;
-      try {
-        await deps.flow.createWallet(
-          username: 'RpcFail',
-          autoSubmit: true,
-        );
-      } on WalletCreationError catch (e) {
-        thrownError = e;
-      }
+        WalletCreationError? thrownError;
+        try {
+          await deps.flow.createWallet(username: 'RpcFail', autoSubmit: true);
+        } on WalletCreationError catch (e) {
+          thrownError = e;
+        }
 
-      expect(thrownError, isA<WalletCreationError>());
-      expect(thrownError!.isUserCanceled, isFalse);
-    });
+        expect(thrownError, isA<WalletCreationError>());
+        expect(thrownError!.isUserCanceled, isFalse);
+      },
+    );
 
     test('only typed WebAuthnCancelled maps to userCanceled', () async {
-      final ops = MockWalletOperations()
-        ..error = makeCancelledError();
+      final ops = MockWalletOperations()..error = makeCancelledError();
       final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
 
       WalletCreationError? thrownError;
       try {
-        await deps.flow.createWallet(
-          username: 'CancelUser',
-          autoSubmit: true,
-        );
+        await deps.flow.createWallet(username: 'CancelUser', autoSubmit: true);
       } on WalletCreationError catch (e) {
         thrownError = e;
       }
@@ -497,36 +733,62 @@ void main() {
   });
 
   // -------------------------------------------------------------------------
-  // WebAuthn key format verification
+  // WebAuthn key format verification (with and without confirmation)
   // -------------------------------------------------------------------------
 
   group('WalletCreationFlow — credential key format verification', () {
-    test('32-byte publicKey triggers webAuthnKeyFormatInvalid and error log',
-        () async {
+    test('32-byte publicKey without confirmation throws '
+        'webAuthnKeyFormatInvalid and logs once', () async {
       final ops = MockWalletOperations()
+        ..connectOnAutoSubmit = false
         ..result = WalletCreationFixtures.invalidKeyResult();
       final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
 
       WalletCreationError? thrownError;
       try {
-        await deps.flow.createWallet(
-          username: 'Heidi',
-          autoSubmit: true,
-        );
+        await deps.flow.createWallet(username: 'Heidi', autoSubmit: true);
       } on WalletCreationError catch (e) {
         thrownError = e;
       }
 
       expect(thrownError, isA<WalletCreationError>());
-      expect(
-        thrownError!.actionableMessage,
-        contains('key format invalid'),
-      );
+      expect(thrownError!.actionableMessage, contains('key format invalid'));
       expect(deps.state.isConnected, isFalse);
-      expect(
-        deps.logEntries.any((e) => e.level == LogLevel.error),
-        isTrue,
+      final errorLogs = deps.logEntries
+          .where((e) => e.level == LogLevel.error)
+          .toList();
+      expect(errorLogs, hasLength(1));
+    });
+
+    test('32-byte publicKey AFTER this attempt connected a new wallet returns '
+        'confirmed-failure result and logs that exact message once', () async {
+      final ops = MockWalletOperations()
+        ..result = WalletCreationFixtures.invalidKeyResult();
+      final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+
+      final result = await deps.flow.createWallet(
+        username: 'HeidiConfirmed',
+        autoSubmit: true,
       );
+
+      expect(result.contractAddress, WalletCreationFixtures.defaultContractId);
+      expect(result.credentialId, WalletCreationFixtures.defaultCredentialId);
+      expect(result.transactionHash, isNull);
+      expect(result.xlmBalance, '0.0');
+      expect(result.demoTokenBalance, isNull);
+      expect(
+        result.laterStepError,
+        startsWith(
+          'Deployment confirmed. A later step failed: '
+          'Passkey key format invalid:',
+        ),
+      );
+      expect(deps.state.isConnected, isTrue);
+      final errorLogs = deps.logEntries
+          .where((e) => e.level == LogLevel.error)
+          .toList();
+      expect(errorLogs, hasLength(1));
+      expect(errorLogs.single.message, equals(result.laterStepError));
     });
 
     test('valid 65-byte publicKey (0x04) passes verification', () async {
@@ -543,29 +805,25 @@ void main() {
       expect(deps.state.isConnected, isTrue);
     });
 
-    test('65-byte key with 0x02 prefix (compressed) triggers webAuthnKeyFormatInvalid',
-        () async {
-      final ops = MockWalletOperations()
-        ..result = WalletCreationFixtures.wrongPrefixKeyResult();
-      final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+    test(
+      '65-byte key with 0x02 prefix triggers webAuthnKeyFormatInvalid',
+      () async {
+        final ops = MockWalletOperations()
+          ..result = WalletCreationFixtures.wrongPrefixKeyResult();
+        final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
 
-      WalletCreationError? thrownError;
-      try {
-        await deps.flow.createWallet(
-          username: 'Judy',
-          autoSubmit: false,
-        );
-      } on WalletCreationError catch (e) {
-        thrownError = e;
-      }
+        WalletCreationError? thrownError;
+        try {
+          await deps.flow.createWallet(username: 'Judy', autoSubmit: false);
+        } on WalletCreationError catch (e) {
+          thrownError = e;
+        }
 
-      expect(thrownError, isA<WalletCreationError>());
-      expect(
-        thrownError!.actionableMessage,
-        contains('key format invalid'),
-      );
-      expect(deps.state.isConnected, isFalse);
-    });
+        expect(thrownError, isA<WalletCreationError>());
+        expect(thrownError!.actionableMessage, contains('key format invalid'));
+        expect(deps.state.isConnected, isFalse);
+      },
+    );
   });
 
   // -------------------------------------------------------------------------
@@ -574,19 +832,12 @@ void main() {
 
   group('WalletCreationFlow.safeUserNameForLog', () {
     test('names under 32 chars pass through (ASCII)', () {
-      expect(
-        WalletCreationFlow.safeUserNameForLog('Alice'),
-        equals('Alice'),
-      );
+      expect(WalletCreationFlow.safeUserNameForLog('Alice'), equals('Alice'));
     });
 
     test('names longer than 32 chars are truncated before processing', () {
-      // Use characters that do not trigger the redaction deny-list so the
-      // assertion is purely on the truncation boundary.
-      final longName = 'BcDeFgHiJk' * 4; // 40 chars, all ASCII, no deny-list hit
+      final longName = 'BcDeFgHiJk' * 4;
       final result = WalletCreationFlow.safeUserNameForLog(longName);
-      // After truncation to 32 chars and redactMessage (no matches), result
-      // length must not exceed 32.
       expect(result.length, lessThanOrEqualTo(32));
     });
 
@@ -634,7 +885,7 @@ void main() {
   // -------------------------------------------------------------------------
 
   group('WalletCreationResult', () {
-    test('fields reflect the SDK result and autoSubmit flag', () async {
+    test('fields reflect the SDK result', () async {
       final ops = MockWalletOperations()
         ..result = WalletCreationFixtures.validSdkResult();
       final flow = WalletCreationFixtures.makeFlow(walletOps: ops);
@@ -652,9 +903,8 @@ void main() {
         result.credentialId,
         equals(WalletCreationFixtures.defaultCredentialId),
       );
-      expect(result.isDeployed, isTrue);
-      // xlmBalance/demoTokenBalance depend on mainScreenFlow; null when not
-      // injected (unit test path).
+      expect(result.transactionHash, equals('abc123txhash'));
+      expect(result.laterStepError, isNull);
       expect(result.xlmBalance, isNull);
       expect(result.demoTokenBalance, isNull);
     });
