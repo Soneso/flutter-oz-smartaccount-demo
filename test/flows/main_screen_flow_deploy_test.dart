@@ -198,7 +198,7 @@ void main() {
               required String nativeTokenContract,
             }) async {
               kitConn.setConnected(_pendingContractId, credentialId);
-              throw Exception('Network timeout during auto-fund');
+              throw Exception('Network timeout after the wallet connected');
             },
       );
 

@@ -150,11 +150,12 @@ final class WalletCreationFlow {
   ///    connection (or stays disconnected) and skips balance refresh and
   ///    minting without copying an older wallet's balances.
   ///
-  /// If deployment confirmed on-chain (the reconciled kit connected a new
-  /// contract distinct from the pre-call contract with both IDs non-null) and
-  /// a later step failed, logs and returns a [WalletCreationResult] carrying
-  /// [WalletCreationResult.laterStepError]. Otherwise throws
-  /// [WalletCreationError].
+  /// If the SDK result reports failed funding, or deployment confirmed
+  /// on-chain (the reconciled kit connected a new contract distinct from the
+  /// pre-call contract with both IDs non-null) and a later step threw, logs
+  /// and returns a [WalletCreationResult] carrying
+  /// [WalletCreationResult.laterStepError], before the success log, balance
+  /// refresh, and minting. Otherwise throws [WalletCreationError].
   Future<WalletCreationResult> createWallet({
     required String username,
     required bool autoSubmit,
@@ -201,8 +202,9 @@ final class WalletCreationFlow {
   // -------------------------------------------------------------------------
 
   /// Runs the SDK creation call, reconciliation, key-format check,
-  /// confirmed-deployment later-failure classification, and optional
-  /// post-deploy provisioning under the shared connection lock.
+  /// confirmed-deployment later-failure classification (thrown errors and a
+  /// failed `fundResult`), and optional post-deploy provisioning under the
+  /// shared connection lock.
   ///
   /// Rethrows [WebAuthnCancelled] unchanged with its original stack trace
   /// after reconciliation; outer [createWallet] maps it to
@@ -243,15 +245,22 @@ final class WalletCreationFlow {
           confirmedCredential != null &&
           confirmedContract != previousContract;
       if (confirmed) {
-        final message = logDeploymentConfirmedError(e, _activityLog);
-        return WalletCreationResult(
+        return _laterStepFailure(
           contractAddress: confirmedContract,
           credentialId: confirmedCredential,
-          xlmBalance: '0.0',
-          laterStepError: message,
+          error: e,
         );
       }
       rethrow;
+    }
+
+    final fundingError = failedFundingError(sdkResult.fundResult);
+    if (fundingError != null) {
+      return _laterStepFailure(
+        contractAddress: sdkResult.contractId,
+        credentialId: sdkResult.credentialId,
+        error: fundingError,
+      );
     }
 
     _logCreationSuccess(sdkResult: sdkResult, autoSubmit: autoSubmit);
@@ -277,6 +286,22 @@ final class WalletCreationFlow {
       xlmBalance: xlmBalance,
       demoTokenBalance: demoTokenBalance,
       transactionHash: sdkResult.transactionHash,
+    );
+  }
+
+  /// Logs [error] once as a step that failed after the confirmed deployment
+  /// and returns the confirmed-failure result: no transaction hash, XLM
+  /// `'0.0'`, and no DEMO balance.
+  WalletCreationResult _laterStepFailure({
+    required String contractAddress,
+    required String credentialId,
+    required Object error,
+  }) {
+    return WalletCreationResult(
+      contractAddress: contractAddress,
+      credentialId: credentialId,
+      xlmBalance: '0.0',
+      laterStepError: logDeploymentConfirmedError(error, _activityLog),
     );
   }
 

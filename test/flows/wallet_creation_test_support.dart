@@ -55,8 +55,8 @@ final class FakeKitConnection {
 /// - `autoSubmit == true` connects the new wallet on success when
 ///   [connectOnAutoSubmit] is true.
 /// - `autoSubmit == false` leaves [kitConnection] unchanged.
-/// - [connectBeforeThrow] simulates a confirmed deployment whose later step
-///   (e.g. funding) threw [error].
+/// - [connectBeforeThrow] simulates a confirmed deployment followed by a
+///   thrown [error].
 final class MockWalletOperations implements WalletOperationsType {
   MockWalletOperations({FakeKitConnection? kitConnection})
     : kitConnection = kitConnection ?? FakeKitConnection();
@@ -238,6 +238,7 @@ final class WalletCreationFixtures {
     String contractId = defaultContractId,
     String credentialId = defaultCredentialId,
     bool deployed = true,
+    OZFundWalletResult? fundResult,
   }) {
     return OZCreateWalletResult(
       credentialId: credentialId,
@@ -245,6 +246,7 @@ final class WalletCreationFixtures {
       publicKey: validPublicKey,
       signedTransactionXdr: 'placeholder_xdr',
       transactionHash: deployed ? 'abc123txhash' : null,
+      fundResult: fundResult,
     );
   }
 

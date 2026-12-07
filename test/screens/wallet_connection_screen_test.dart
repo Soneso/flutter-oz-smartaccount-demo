@@ -770,12 +770,13 @@ void main() {
         final credentialOps = MockCredentialOperations()
           ..pendingCredentials = [WalletConnectionFixtures.storedCredential()];
         final walletOps = MockWalletConnectionOperations()
-          ..connectBeforeDeployThrow = (
-            contractId: WalletConnectionFixtures.defaultContractId,
-            credentialId: WalletConnectionFixtures.defaultCredentialId,
-          )
-          ..deployError = SmartAccountTransactionException.submissionFailed(
-            'auto-fund failed',
+          ..deployResult = WalletConnectionFixtures.deployPendingResult(
+            fundResult: OZFundWalletResult(
+              success: false,
+              error: SmartAccountTransactionException.submissionFailed(
+                'auto-fund failed',
+              ),
+            ),
           );
 
         final h = _buildHarness(

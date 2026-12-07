@@ -116,12 +116,12 @@ const String demoTokenSaltSeed = 'soneso smart account demo token v1';
 /// Relayer proxy for fee-sponsored transaction submission. The relayer wraps
 /// transactions in a fee-bump so users do not need XLM to pay fees.
 ///
-/// Empty string disables the relayer: the kit is constructed with
-/// `relayerUrl: null` and the SDK submits transactions directly via the
-/// Soroban RPC endpoint, so the connected wallet pays its own fees. Set to
-/// `''` to test the RPC-only submission path.
+/// Empty string disables the relayer (`relayerUrl: null`). Wallet creation
+/// and pending deployment then cannot submit the deployment and fail. A
+/// deployed wallet's transactions go through the Soroban RPC endpoint with
+/// the shared default deployer account as source and fee payer.
 const String defaultRelayerUrl =
-    'https://smart-account-relayer-proxy.soneso.workers.dev';
+    'https://smart-account-relayer-proxy-next.soneso.workers.dev';
 
 /// Indexer for credential-to-contract address lookup. Maps a passkey
 /// credential ID to its deployed smart account contract address.

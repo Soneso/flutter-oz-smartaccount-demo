@@ -121,6 +121,23 @@ String logDeploymentConfirmedError(
   return message;
 }
 
+/// Returns the error of a failed `autoFund` outcome, or null when funding
+/// succeeded or did not run.
+///
+/// The SDK returns the created, connected wallet when only its funding
+/// failed, so a non-null value ends the flow as a step that failed after the
+/// confirmed deployment.
+Object? failedFundingError(OZFundWalletResult? fundResult) {
+  if (fundResult == null || fundResult.success) return null;
+  // The SDK type leaves `error` nullable; a failed outcome without one still
+  // reads as a funding failure.
+  return fundResult.error ??
+      const DemoError(
+        message: 'Wallet funding failed.',
+        category: DemoErrorCategory.onChain,
+      );
+}
+
 // ---------------------------------------------------------------------------
 // Shared pending-deployment orchestration
 // ---------------------------------------------------------------------------
@@ -136,7 +153,9 @@ String logDeploymentConfirmedError(
 /// failure). All other SDK failures are classified against the pre-call
 /// connection snapshot: confirmation requires a non-null contract that differs
 /// from the pre-call contract AND a connected credential matching
-/// [credentialId].
+/// [credentialId]. A returned deployment whose `fundResult` reports a failure
+/// is a confirmed deployment with a later failure; balance refresh and DEMO
+/// provisioning are skipped.
 Future<DeployAndProvisionResult> deployPendingWalletAndProvision({
   required String credentialId,
   required DemoStateNotifier demoState,
@@ -173,13 +192,7 @@ Future<DeployAndProvisionResult> deployPendingWalletAndProvision({
           contract != previousContract &&
           connectedCredential == credentialId;
       if (confirmed) {
-        final message = logDeploymentConfirmedError(e, activityLog);
-        return DeployAndProvisionResult(
-          success: false,
-          deploymentConfirmed: true,
-          xlmBalance: '0.0',
-          error: message,
-        );
+        return _confirmedLaterStepFailure(e, activityLog);
       }
       final errorMessage = formatLaterStepErrorDetail(e);
       activityLog.error('Deployment failed: $errorMessage');
@@ -189,6 +202,11 @@ Future<DeployAndProvisionResult> deployPendingWalletAndProvision({
         xlmBalance: '0.0',
         error: errorMessage,
       );
+    }
+
+    final fundingError = failedFundingError(deployResult.fundResult);
+    if (fundingError != null) {
+      return _confirmedLaterStepFailure(fundingError, activityLog);
     }
 
     activityLog.success(
@@ -215,4 +233,18 @@ Future<DeployAndProvisionResult> deployPendingWalletAndProvision({
       demoTokenBalance: demoTokenBalance,
     );
   });
+}
+
+/// Logs [error] once as a step that failed after the confirmed deployment and
+/// returns the matching confirmed-failure result.
+DeployAndProvisionResult _confirmedLaterStepFailure(
+  Object error,
+  ActivityLogNotifier activityLog,
+) {
+  return DeployAndProvisionResult(
+    success: false,
+    deploymentConfirmed: true,
+    xlmBalance: '0.0',
+    error: logDeploymentConfirmedError(error, activityLog),
+  );
 }

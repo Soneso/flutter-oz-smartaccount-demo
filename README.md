@@ -177,7 +177,7 @@ All configuration lives in `lib/config/demo_config.dart`.
 | `webauthnVerifierAddress` | On-chain WebAuthn (secp256r1) signature verifier contract |
 | `ed25519VerifierAddress` | On-chain Ed25519 signature verifier contract |
 | `nativeTokenContract` | XLM Stellar Asset Contract (SAC) address on testnet |
-| `defaultRelayerUrl` | Relayer proxy for fee-sponsored transaction submission. An empty string disables the relayer and leaves the connected wallet to pay its own fees. |
+| `defaultRelayerUrl` | Relayer proxy for fee-sponsored transaction submission. An empty string disables the relayer: wallet creation and pending deployment cannot submit the deployment and fail, and a deployed wallet's transactions go through the RPC with the shared default deployer account as source and fee payer. |
 | `defaultIndexerUrl` | Credential-to-contract address lookup service. An empty string disables the indexer and falls back to an on-chain scan. |
 | `defaultRpId` | WebAuthn Relying Party ID (`soneso.com`). Override with `--dart-define=RP_ID=<value>`. |
 | `rpName` | Display name for passkey prompts |

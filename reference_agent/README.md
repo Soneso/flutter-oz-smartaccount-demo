@@ -109,7 +109,7 @@ defaults.
 | `accountWasmHash` | `AGENT_ACCOUNT_WASM_HASH` | `c514d35e…1004b9e1` |
 | `webauthnVerifierAddress` | `AGENT_WEBAUTHN_VERIFIER` | `CB26VN37…G7NKY` |
 | `ed25519VerifierAddress` | `AGENT_ED25519_VERIFIER` | `CAW2Z46I…F7AJ6` |
-| `relayerUrl` | `AGENT_RELAYER_URL` | `https://smart-account-relayer-proxy.soneso.workers.dev` (empty disables) |
+| `relayerUrl` | `AGENT_RELAYER_URL` | `https://smart-account-relayer-proxy-next.soneso.workers.dev` (empty disables) |
 | `tokenContractId` | `AGENT_TOKEN_CONTRACT` | `CDLZFC3S…GCYSC` (XLM SAC) |
 | `tokenDecimals` | `AGENT_TOKEN_DECIMALS` | `7` |
 | `amount` | `AGENT_AMOUNT` | `1` |

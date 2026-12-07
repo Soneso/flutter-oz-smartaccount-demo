@@ -230,10 +230,12 @@ final class WalletConnectionFixtures {
   /// Returns a [OZDeployPendingResult] with fixture data.
   static OZDeployPendingResult deployPendingResult({
     String contractId = defaultContractId,
+    OZFundWalletResult? fundResult,
   }) => OZDeployPendingResult(
     contractId: contractId,
     signedTransactionXdr: 'placeholder_xdr',
     transactionHash: 'abc123txhash',
+    fundResult: fundResult,
   );
 
   /// Returns a [OZStoredCredential] with fixture data.

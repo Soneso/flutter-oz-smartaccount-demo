@@ -53,7 +53,7 @@ Content-Security-Policy:
   connect-src 'self'
     https://soroban-testnet.stellar.org
     https://testnet.mercurydata.app
-    https://smart-account-relayer-proxy.soneso.workers.dev
+    https://smart-account-relayer-proxy-next.soneso.workers.dev
     https://esm.sh;
   script-src 'self' https://esm.sh 'wasm-unsafe-eval';
   style-src 'self';

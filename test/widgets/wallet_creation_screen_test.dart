@@ -15,7 +15,7 @@
 ///   Confirmed" and the complete failure message with no Deploy Now or
 ///   redeployment guidance.
 /// - Deploy Now unconfirmed failure followed by a second SDK-seam attempt that
-///   confirms on-chain before failing transitions through real
+///   confirms on-chain and reports failed funding transitions through real
 ///   [MainScreenFlow] orchestration to "Deployment Confirmed" with the
 ///   complete failure message and no Deploy Now or redeployment guidance.
 library;
@@ -371,14 +371,14 @@ void main() {
           'Transaction submission failed: Friendbot funding failed';
 
       final h = _buildScreenHarness();
-      h.walletOps
-        ..connectBeforeThrow = (
-          contractId: WalletCreationFixtures.defaultContractId,
-          credentialId: WalletCreationFixtures.defaultCredentialId,
-        )
-        ..error = SmartAccountTransactionException.submissionFailed(
-          'Friendbot funding failed',
-        );
+      h.walletOps.result = WalletCreationFixtures.validSdkResult(
+        fundResult: OZFundWalletResult(
+          success: false,
+          error: SmartAccountTransactionException.submissionFailed(
+            'Friendbot funding failed',
+          ),
+        ),
+      );
 
       await tester.pumpWidget(h.widget);
 
@@ -435,8 +435,16 @@ void main() {
                   WalletCreationFixtures.defaultContractId,
                   credentialId,
                 );
-                throw SmartAccountTransactionException.submissionFailed(
-                  'auto-fund failed',
+                return OZDeployPendingResult(
+                  contractId: WalletCreationFixtures.defaultContractId,
+                  signedTransactionXdr: 'placeholder_xdr',
+                  transactionHash: 'deploy-tx-hash',
+                  fundResult: OZFundWalletResult(
+                    success: false,
+                    error: SmartAccountTransactionException.submissionFailed(
+                      'auto-fund failed',
+                    ),
+                  ),
                 );
               },
         );
@@ -462,7 +470,7 @@ void main() {
         expect(find.text('Deploy Now'), findsOneWidget);
         expect(h.demoState.currentState.isConnected, isFalse);
 
-        // Attempt 2: confirms on-chain then throws during funding; real
+        // Attempt 2: confirms on-chain and reports failed funding; real
         // MainScreenFlow reconciles and classifies the confirmed failure.
         await tester.tap(find.text('Deploy Now'));
         await tester.pumpAndSettle();

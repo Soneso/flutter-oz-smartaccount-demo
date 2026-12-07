@@ -345,41 +345,69 @@ void main() {
   // -------------------------------------------------------------------------
 
   group('WalletCreationFlow: confirmed later failures', () {
-    test('funding failure after new contract connects returns laterStepError '
-        'with kit IDs, 0.0 XLM, null DEMO/txHash, and single log', () async {
-      final ops = MockWalletOperations()
-        ..connectBeforeThrow = (
-          contractId: WalletCreationFixtures.defaultContractId,
-          credentialId: WalletCreationFixtures.defaultCredentialId,
-        )
-        ..error = SmartAccountTransactionException.submissionFailed(
-          'Friendbot funding failed',
+    test(
+      'failed fundResult returns laterStepError with the wallet IDs, '
+      '0.0 XLM, null DEMO/txHash, a single log, and no refresh or mint',
+      () async {
+        final ops = MockWalletOperations()
+          ..result = WalletCreationFixtures.validSdkResult(
+            fundResult: OZFundWalletResult(
+              success: false,
+              error: SmartAccountTransactionException.submissionFailed(
+                'Friendbot funding failed',
+              ),
+            ),
+          );
+        final tokenSvc = MockDemoTokenService()
+          ..result = WalletCreationFixtures.tokenResult();
+        var fetchCalls = 0;
+        final deps = WalletCreationFixtures.makeFlowWithDeps(
+          walletOps: ops,
+          tokenService: tokenSvc,
+          fetchBalance:
+              ({
+                required String contract,
+                required String account,
+                required String rpcUrl,
+              }) async {
+                fetchCalls++;
+                return BigInt.from(100000000);
+              },
         );
-      final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
 
-      final result = await deps.flow.createWallet(
-        username: 'FundedFail',
-        autoSubmit: true,
-      );
+        final result = await deps.flow.createWallet(
+          username: 'FundedFail',
+          autoSubmit: true,
+        );
 
-      expect(result.contractAddress, WalletCreationFixtures.defaultContractId);
-      expect(result.credentialId, WalletCreationFixtures.defaultCredentialId);
-      expect(result.transactionHash, isNull);
-      expect(result.xlmBalance, '0.0');
-      expect(result.demoTokenBalance, isNull);
-      expect(
-        result.laterStepError,
-        'Deployment confirmed. A later step failed: '
-        'Transaction submission failed: Friendbot funding failed',
-      );
-      expect(deps.state.isConnected, isTrue);
-      expect(deps.state.contractId, WalletCreationFixtures.defaultContractId);
-      final errorLogs = deps.logEntries
-          .where((e) => e.level == LogLevel.error)
-          .toList();
-      expect(errorLogs, hasLength(1));
-      expect(errorLogs.single.message, equals(result.laterStepError));
-    });
+        expect(
+          result.contractAddress,
+          WalletCreationFixtures.defaultContractId,
+        );
+        expect(result.credentialId, WalletCreationFixtures.defaultCredentialId);
+        expect(result.transactionHash, isNull);
+        expect(result.xlmBalance, '0.0');
+        expect(result.demoTokenBalance, isNull);
+        expect(
+          result.laterStepError,
+          'Deployment confirmed. A later step failed: '
+          'Transaction submission failed: Friendbot funding failed',
+        );
+        expect(deps.state.isConnected, isTrue);
+        expect(deps.state.contractId, WalletCreationFixtures.defaultContractId);
+        expect(fetchCalls, 0);
+        expect(tokenSvc.callCount, 0);
+        expect(
+          deps.logEntries.any((e) => e.level == LogLevel.success),
+          isFalse,
+        );
+        final errorLogs = deps.logEntries
+            .where((e) => e.level == LogLevel.error)
+            .toList();
+        expect(errorLogs, hasLength(1));
+        expect(errorLogs.single.message, equals(result.laterStepError));
+      },
+    );
 
     test(
       'failure preserving an unchanged older wallet is NOT classified as '

@@ -446,17 +446,32 @@ void main() {
     });
 
     test(
-      'confirmed funding failure returns confirmed-failure '
-      'DeployAndProvisionResult with 0.0 XLM, null DEMO, and single log',
+      'failed fundResult returns confirmed-failure DeployAndProvisionResult '
+      'with 0.0 XLM, null DEMO, a single log, and no refresh or mint',
       () async {
-        final deps = WalletConnectionFixtures.makeFlow();
-        deps.walletOps.connectBeforeDeployThrow = (
-          contractId: WalletConnectionFixtures.defaultContractId,
-          credentialId: WalletConnectionFixtures.defaultCredentialId,
+        final tokenSvc = MockDemoTokenService()
+          ..result = WalletCreationFixtures.tokenResult();
+        var fetchCalls = 0;
+        final deps = WalletConnectionFixtures.makeFlow(
+          demoTokenService: tokenSvc,
+          fetchBalance:
+              ({
+                required String contract,
+                required String account,
+                required String rpcUrl,
+              }) async {
+                fetchCalls++;
+                return BigInt.from(100000000);
+              },
         );
-        deps.walletOps.deployError =
-            SmartAccountTransactionException.submissionFailed(
-              'Friendbot unreachable',
+        deps.walletOps.deployResult =
+            WalletConnectionFixtures.deployPendingResult(
+              fundResult: OZFundWalletResult(
+                success: false,
+                error: SmartAccountTransactionException.submissionFailed(
+                  'Friendbot unreachable',
+                ),
+              ),
             );
 
         final result = await deps.flow.retryPendingDeploy(
@@ -477,6 +492,12 @@ void main() {
           deps.state.contractId,
           WalletConnectionFixtures.defaultContractId,
         );
+        expect(fetchCalls, 0);
+        expect(tokenSvc.callCount, 0);
+        expect(
+          deps.logEntries.any((e) => e.level == LogLevel.success),
+          isFalse,
+        );
         final errorLogs = deps.logEntries
             .where((e) => e.level == LogLevel.error)
             .toList();
@@ -484,6 +505,26 @@ void main() {
         expect(errorLogs.single.message, equals(result.error));
       },
     );
+
+    test('failed fundResult without an error object reports '
+        '"Wallet funding failed."', () async {
+      final deps = WalletConnectionFixtures.makeFlow();
+      deps.walletOps.deployResult =
+          WalletConnectionFixtures.deployPendingResult(
+            fundResult: const OZFundWalletResult(success: false),
+          );
+
+      final result = await deps.flow.retryPendingDeploy(
+        credentialId: WalletConnectionFixtures.defaultCredentialId,
+      );
+
+      expect(result.success, isFalse);
+      expect(result.deploymentConfirmed, isTrue);
+      expect(
+        result.error,
+        'Deployment confirmed. A later step failed: Wallet funding failed.',
+      );
+    });
 
     test('unconfirmed failure preserves unchanged older wallet and does not '
         'copy its balances into failure result', () async {
@@ -725,15 +766,20 @@ void main() {
             required bool autoFund,
             String? nativeTokenContract,
           }) async {
-            // Fake kit confirms & connects before funding throws.
+            // Fake kit confirms & connects before funding fails.
             deps.kitConnection.setConnected(
               WalletConnectionFixtures.defaultContractId,
               credentialId,
             );
             retryEntered.complete();
             await retryGate.future;
-            throw SmartAccountTransactionException.submissionFailed(
-              'Funding timeout',
+            return WalletConnectionFixtures.deployPendingResult(
+              fundResult: OZFundWalletResult(
+                success: false,
+                error: SmartAccountTransactionException.submissionFailed(
+                  'Funding timeout',
+                ),
+              ),
             );
           };
 

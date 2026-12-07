@@ -78,9 +78,9 @@ OZSmartAccountConfig buildDemoKitConfig({
     acceptedWasmHashes: config.acceptedWasmHashes,
     authDigestSchemes: config.authDigestSchemes,
     webauthnVerifierAddress: config.webauthnVerifierAddress,
-    // Empty URL strings disable the corresponding optional feature: the
-    // kit treats `null` as absent, falls back to the RPC-only submission
-    // path (no relayer) and the on-chain scan path (no indexer).
+    // Empty URLs pass `null`. Without a relayer, wallet creation and pending
+    // deployment fail, and RPC transactions have the shared default deployer
+    // as source and fee payer; without an indexer, lookups scan on-chain.
     relayerUrl: config.defaultRelayerUrl.isEmpty
         ? null
         : config.defaultRelayerUrl,
