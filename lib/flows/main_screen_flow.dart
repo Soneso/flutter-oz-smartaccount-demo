@@ -78,9 +78,9 @@ OZSmartAccountConfig buildDemoKitConfig({
     acceptedWasmHashes: config.acceptedWasmHashes,
     authDigestSchemes: config.authDigestSchemes,
     webauthnVerifierAddress: config.webauthnVerifierAddress,
-    // Empty URLs pass `null`. Without a relayer, wallet creation and pending
-    // deployment fail, and RPC transactions have the shared default deployer
-    // as source and fee payer; without an indexer, lookups scan on-chain.
+    // Empty URLs pass `null`. Without a relayer, deployment submissions and
+    // wallet transactions fail (see `defaultRelayerUrl`); an empty
+    // indexer URL selects the SDK's testnet default.
     relayerUrl: config.defaultRelayerUrl.isEmpty
         ? null
         : config.defaultRelayerUrl,
@@ -242,9 +242,7 @@ class MainScreenFlow {
 
       _activityLog.success('Smart account kit initialised.');
 
-      // Surface which optional kit features are wired so developers can
-      // see at a glance whether they are exercising the relayer + indexer
-      // paths or the RPC-only / on-chain-scan fallbacks.
+      // Log which services have an explicit URL.
       if (config.defaultRelayerUrl.isNotEmpty) {
         _activityLog.info('Relayer fee sponsoring enabled');
       }

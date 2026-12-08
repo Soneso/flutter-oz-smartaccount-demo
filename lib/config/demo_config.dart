@@ -113,22 +113,21 @@ const String demoTokenSaltSeed = 'soneso smart account demo token v1';
 // Services
 // ---------------------------------------------------------------------------
 
-/// Relayer proxy for fee-sponsored transaction submission. The relayer wraps
-/// transactions in a fee-bump so users do not need XLM to pay fees.
+/// Relayer proxy for fee-sponsored transaction submission. The relayer pays
+/// the fees, so users do not need XLM.
 ///
-/// Empty string disables the relayer (`relayerUrl: null`). Wallet creation
-/// and pending deployment then cannot submit the deployment and fail. A
-/// deployed wallet's transactions go through the Soroban RPC endpoint with
-/// the shared default deployer account as source and fee payer.
+/// Empty string disables the relayer (`relayerUrl: null`). The demo uses the
+/// shared default deployer, which never sources or pays a transaction, so
+/// deployment submissions and the wallet's transactions then fail with
+/// error 5003. Deferred creation and funding work.
 const String defaultRelayerUrl =
     'https://smart-account-relayer-proxy-next.soneso.workers.dev';
 
 /// Indexer for credential-to-contract address lookup. Maps a passkey
 /// credential ID to its deployed smart account contract address.
 ///
-/// Empty string disables the indexer: the kit is constructed with
-/// `indexerUrl: null` and credential-to-contract lookup falls back to the
-/// on-chain scan path.
+/// An empty string passes `indexerUrl: null`, so the kit uses the SDK's
+/// default testnet indexer.
 const String defaultIndexerUrl =
     'https://testnet.mercurydata.app/rest/smart-account-indexer';
 

@@ -14,7 +14,7 @@
 ///   actually re-submitted, NOT from the server-supplied display-only `amount`.
 /// - [approveRequest] — step 4 + 5: rebuild the agent's EXACT call from the
 ///   stored arguments and sign with the owner's passkey while the SDK selects
-///   the authorizing context rule (gasless via the relayer when configured).
+///   the authorizing context rule (gasless via the relayer).
 ///   Within a signer-matching tier a specific rule wins over Default; a lone
 ///   candidate is chosen regardless of signers. If rule selection fails
 ///   (error 7003), this transaction is not submitted and the request stays
