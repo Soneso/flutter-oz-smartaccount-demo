@@ -821,13 +821,16 @@ class _ApprovedHashContent extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 4),
-        // SelectableText keeps the full hash selectable/copyable directly; the
-        // explicit Copy button writes the same full hash to the clipboard.
-        SelectableText(
-          hash,
-          style: textTheme.bodySmall?.copyWith(
-            fontFamily: 'monospace',
-            color: color,
+        // SelectionArea keeps the full hash selectable while Text exposes it
+        // as a semantics label; the Copy button writes the same hash to the
+        // clipboard.
+        SelectionArea(
+          child: Text(
+            hash,
+            style: textTheme.bodySmall?.copyWith(
+              fontFamily: 'monospace',
+              color: color,
+            ),
           ),
         ),
         const SizedBox(height: 8),

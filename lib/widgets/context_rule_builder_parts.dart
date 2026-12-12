@@ -497,15 +497,14 @@ class _SuccessCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Semantics(
+            container: true,
             button: true,
             label: 'Copy transaction hash',
+            value: hash,
             excludeSemantics: true,
+            onTap: () => _copy(context),
             child: InkWell(
-              onTap: () => copyAndToast(
-                context,
-                hash,
-                message: 'Hash copied to clipboard',
-              ),
+              onTap: () => _copy(context),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -539,4 +538,7 @@ class _SuccessCard extends StatelessWidget {
       ),
     );
   }
+
+  Future<void> _copy(BuildContext context) =>
+      copyAndToast(context, hash, message: 'Hash copied to clipboard');
 }

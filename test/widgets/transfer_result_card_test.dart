@@ -140,6 +140,30 @@ void main() {
     });
   });
 
+  group('TransferResultCard: semantics', () {
+    testWidgets(
+      'the heading holds only the title and the copy button carries the '
+      'full hash', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await tester.pumpWidget(_wrap());
+
+      expect(
+        tester.getSemantics(find.text('Transfer Successful')),
+        matchesSemantics(label: 'Transfer Successful', isHeader: true),
+      );
+      expect(
+        tester.getSemantics(find.text('Copy')),
+        matchesSemantics(
+          label: 'Copy transaction hash',
+          value: _defaultResult.transactionHash,
+          isButton: true,
+          hasTapAction: true,
+        ),
+      );
+      semantics.dispose();
+    });
+  });
+
   group('TransferResultCard — interactions', () {
     testWidgets('onNewTransfer called when "New Transfer" tapped', (tester) async {
       var called = false;

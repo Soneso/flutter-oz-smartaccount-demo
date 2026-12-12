@@ -274,6 +274,7 @@ void main() {
     testWidgets(
       'successful submission shows Transaction Successful card with hash',
       (tester) async {
+        final semantics = tester.ensureSemantics();
         tester.view.physicalSize = const Size(1080, 2400);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(() {
@@ -312,9 +313,19 @@ void main() {
 
         expect(find.text('Transaction Successful'), findsOneWidget);
         expect(find.textContaining('Hash: abc123def456'), findsOneWidget);
+        expect(
+          tester.getSemantics(find.bySemanticsLabel('Copy transaction hash')),
+          matchesSemantics(
+            label: 'Copy transaction hash',
+            value: 'abc123def456',
+            isButton: true,
+            hasTapAction: true,
+          ),
+        );
         expect(find.text('Go Back'), findsOneWidget);
         expect(mgr.addCallCount, 1);
         expect(mgr.lastAddedName, 'TestRule');
+        semantics.dispose();
       },
     );
   });

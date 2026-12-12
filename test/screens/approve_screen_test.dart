@@ -19,6 +19,8 @@ import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
 
 import 'package:smart_account_demo/widgets/loading_button.dart';
+import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart'
+    show SmartAccountTransactionException;
 
 import '../flows/approve_test_support.dart';
 import '../flows/context_rule_test_support.dart' show MockBuilderEnvironment;
@@ -367,6 +369,56 @@ void main() {
       // Drain that delay so the test framework's pending-timer guard passes.
       await tester.pump(const Duration(seconds: 6));
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // Failed approve
+  // -------------------------------------------------------------------------
+
+  group('ApproveScreen: failed approve', () {
+    testWidgets(
+      'error card exposes its message as text and the form is editable again',
+      (tester) async {
+        final semantics = tester.ensureSemantics();
+        final approveDeps = ApproveFixtures.makeFlowWithDeps(
+          environment: MockBuilderEnvironment(currentLedger: 100),
+        );
+        approveDeps.contractCall.error =
+            SmartAccountTransactionException.submissionFailed(
+              'Relayer answered HTTP 403',
+            );
+        final transferDeps = TransferFixtures.makeFlowWithDeps();
+
+        await tester.pumpWidget(
+          _wrap(
+            approveFlow: approveDeps.flow,
+            transferFlow: transferDeps.flow,
+            demoTokenContractId: ApproveFixtures.defaultTokenContract,
+          ),
+        );
+        await tester.pump();
+        await tester.enterText(
+          find.byType(TextField).first,
+          ApproveFixtures.defaultSpender,
+        );
+        await tester.enterText(find.byType(TextField).at(1), '10.0');
+        await tester.pump();
+
+        await tester.tap(find.byType(LoadingButton));
+        await tester.pump();
+        await tester.pump();
+
+        const shown = 'Transaction submission failed: Relayer answered HTTP 403';
+        expect(find.text(shown), findsOneWidget);
+        expect(find.bySemanticsLabel(shown), findsOneWidget);
+        for (final field in tester.widgetList<TextField>(
+          find.byType(TextField),
+        )) {
+          expect(field.enabled, isTrue);
+        }
+        semantics.dispose();
+      },
+    );
   });
 
   // -------------------------------------------------------------------------

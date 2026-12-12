@@ -353,6 +353,36 @@ void main() {
 
       expect(find.text('No contract found for this credential'), findsNothing);
     });
+
+    testWidgets(
+      'refusal while the indexer lags behind the wallet says a later '
+      'attempt can succeed',
+      (tester) async {
+        final refusal = SmartAccountWalletException.provenanceUnverified(
+          contractId: WalletConnectionFixtures.defaultContractId,
+          reason: SmartAccountWalletProvenanceReason.indexerTargetIncomplete,
+          details: 'The indexer does not hold its complete creation.',
+        );
+        final walletOps = MockWalletConnectionOperations()
+          ..authenticateResult = WalletConnectionFixtures.authenticateResult()
+          ..connectError = refusal;
+        final h = _buildHarness(walletOps: walletOps);
+
+        await tester.pumpWidget(h.widget);
+        await tester.tap(
+          find.widgetWithText(FilledButton, 'Connect via Indexer'),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text(
+            '${refusal.message} A later attempt can succeed. '
+            'Try connecting again later.',
+          ),
+          findsOneWidget,
+        );
+      },
+    );
   });
 
   group('WalletConnectionScreen — Section C (Connect with Address)', () {

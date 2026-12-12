@@ -386,6 +386,7 @@ void main() {
   group('ApprovalInboxScreen — approved results', () {
     testWidgets('a successful approve shows a persistent copyable hash with an '
         'explorer link', (tester) async {
+      final semantics = tester.ensureSemantics();
       tester.view.physicalSize = const Size(1200, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -410,16 +411,16 @@ void main() {
       await tester.tap(find.widgetWithText(LoadingButton, 'Approve'));
       await tester.pumpAndSettle();
 
-      // The Approved section persists the full hash as selectable text (its
-      // own SelectableText, with the pending card now gone) plus a Copy control
-      // and a "View on Explorer" affordance.
+      // The Approved section shows the full hash, never truncated, as text
+      // that reaches the semantics tree, plus a Copy control and a "View on
+      // Explorer" affordance.
       expect(find.text('Approved'), findsOneWidget);
-      expect(find.byType(SelectableText), findsOneWidget);
-      // The FULL hash is on screen (selectable for copy), never truncated.
-      final selectable = tester.widget<SelectableText>(
-        find.byType(SelectableText),
+      expect(find.text('FULLTXHASH1234567890'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp('FULLTXHASH1234567890')),
+        findsOneWidget,
       );
-      expect(selectable.data, 'FULLTXHASH1234567890');
+      semantics.dispose();
       expect(find.text('Copy'), findsOneWidget);
       expect(find.text('View on Explorer'), findsOneWidget);
 
@@ -486,15 +487,11 @@ void main() {
       );
       expect(deps.contractCall.callCount, 1);
 
-      // The confirmed hash is persisted in the Approved section as selectable
-      // text (the full hash) with Copy and explorer affordances, rather than
-      // living only in the transient error snackbar. The still-present
-      // "Retry report" card also renders monospace values as SelectableText, so
-      // match the persisted hash by its exact data.
+      // The confirmed hash is persisted in the Approved section as text (the
+      // full hash) with Copy and explorer affordances, rather than living only
+      // in the transient error snackbar.
       expect(find.text('Approved'), findsOneWidget);
-      final hashFinder = find.byWidgetPredicate(
-        (w) => w is SelectableText && w.data == 'FULLTXHASHCONFIRMED1',
-      );
+      final hashFinder = find.text('FULLTXHASHCONFIRMED1');
       expect(hashFinder, findsOneWidget);
       expect(find.text('Copy'), findsOneWidget);
       expect(find.text('View on Explorer'), findsOneWidget);
@@ -507,10 +504,8 @@ void main() {
 
       expect(deps.contractCall.callCount, 1);
       expect(deps.coordination.lastApprovedResultHash, 'FULLTXHASHCONFIRMED1');
-      // Still exactly one persisted result (deduped by request id); with the
-      // pending card removed it is now the only SelectableText on screen.
+      // Still exactly one persisted result (deduped by request id).
       expect(hashFinder, findsOneWidget);
-      expect(find.byType(SelectableText), findsOneWidget);
       expect(find.byType(EmptyStateCard), findsOneWidget);
     });
 

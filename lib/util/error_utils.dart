@@ -125,6 +125,13 @@ bool _isNetworkError(Object e) {
       msg.contains('unreachable');
 }
 
+/// Provenance reasons that a later connect can clear without any change.
+const Set<SmartAccountWalletProvenanceReason> _indexerLagReasons = {
+  SmartAccountWalletProvenanceReason.indexerTargetIncomplete,
+  SmartAccountWalletProvenanceReason.indexerReducerErrors,
+  SmartAccountWalletProvenanceReason.indexerMalformed,
+};
+
 /// Maps a raw exception to a user-facing error message for any action that
 /// produces a single activity-log entry.
 ///
@@ -203,6 +210,19 @@ DemoError classifyError(Object error, {String? context}) {
   if (error is ContextRuleSelectionException) {
     return DemoError(
       message: '$prefix${error.message}',
+      category: DemoErrorCategory.onChain,
+      cause: error,
+    );
+  }
+
+  // These indexer refusals may clear on a later connection attempt. Other
+  // provenance refusals keep the SDK message.
+  if (error is SmartAccountWalletProvenanceUnverified &&
+      _indexerLagReasons.contains(error.reason)) {
+    return DemoError(
+      message:
+          '$prefix${error.message} A later attempt can succeed. '
+          'Try connecting again later.',
       category: DemoErrorCategory.onChain,
       cause: error,
     );

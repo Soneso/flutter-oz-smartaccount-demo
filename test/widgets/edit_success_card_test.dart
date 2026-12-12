@@ -57,6 +57,41 @@ void main() {
     expect(doneTapped, isTrue);
   });
 
+  testWidgets('full success: Done is its own tappable button node',
+      (tester) async {
+    final semantics = tester.ensureSemantics();
+    var doneTapped = false;
+    await tester.pumpWidget(_wrap(EditSuccessCard(
+      result: const ContextRuleEditResult(
+        success: true,
+        completedOperations: 2,
+        totalOperations: 2,
+        partialDueToAuthGuard: false,
+        authGuardMessage: null,
+        error: null,
+        failedStep: null,
+        transactionHashes: ['hash-a', 'hash-b'],
+      ),
+      onDone: () => doneTapped = true,
+    )));
+    await tester.pump();
+
+    final done = find.bySemanticsLabel('Done. Close edit context rule screen.');
+    expect(
+      tester.getSemantics(done),
+      matchesSemantics(
+        label: 'Done. Close edit context rule screen.',
+        isButton: true,
+        hasTapAction: true,
+      ),
+    );
+    tester.semantics.tap(find.semantics.byLabel(
+      'Done. Close edit context rule screen.',
+    ));
+    expect(doneTapped, isTrue);
+    semantics.dispose();
+  });
+
   testWidgets('partial success: blue card + auth-guard message + no Done',
       (tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
@@ -105,12 +140,15 @@ void main() {
       error: 'rejected by contract',
       failedStep: 'Updating rule name',
     );
+    final semantics = tester.ensureSemantics();
     await tester.pumpWidget(_wrap(EditSuccessCard(
       result: result,
       onDone: () {},
     )));
     await tester.pump();
 
+    expect(find.bySemanticsLabel(RegExp('rejected by contract')), findsOneWidget);
+    semantics.dispose();
     expect(find.text('Update Failed'), findsOneWidget);
     expect(find.text('0 of 2 operation(s) completed'), findsOneWidget);
     expect(find.text('rejected by contract'), findsOneWidget);

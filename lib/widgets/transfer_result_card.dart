@@ -72,6 +72,7 @@ class TransferResultCard extends StatelessWidget {
               children: [
                 // Title
                 Semantics(
+                  container: true,
                   header: true,
                   child: Text(
                     'Transfer Successful',
@@ -94,7 +95,6 @@ class TransferResultCard extends StatelessWidget {
                   hash: result.transactionHash,
                   displayText: truncateAddress(result.transactionHash),
                   color: colorScheme.onPrimaryContainer,
-                  semanticValue: redactId(result.transactionHash),
                 ),
                 const SizedBox(height: 12),
 

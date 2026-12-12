@@ -16,8 +16,11 @@ import '../util/clipboard.dart';
 /// [hash] is the full transaction hash string. [color] is the foreground color
 /// for both the hash text and the button outline. [snackbarMessage] is the
 /// text displayed in the clipboard confirmation snackbar (default:
-/// `'Transaction hash copied'`). [semanticValue] overrides the accessibility
-/// value of the hash text field (defaults to [hash]).
+/// `'Transaction hash copied'`).
+///
+/// The Copy button is its own semantics node, labelled "Copy transaction
+/// hash" with the full [hash] as its value, so assistive technology reaches
+/// the full hash when [displayText] shortens it.
 class CopyableHashRow extends StatelessWidget {
   /// Constructs a copyable hash row.
   const CopyableHashRow({
@@ -25,7 +28,6 @@ class CopyableHashRow extends StatelessWidget {
     this.displayText,
     this.color,
     this.snackbarMessage = 'Transaction hash copied',
-    this.semanticValue,
     super.key,
   });
 
@@ -44,9 +46,6 @@ class CopyableHashRow extends StatelessWidget {
 
   /// Snackbar message shown after copying.
   final String snackbarMessage;
-
-  /// Accessibility value for the hash text. Defaults to [hash].
-  final String? semanticValue;
 
   @override
   Widget build(BuildContext context) {
@@ -69,19 +68,14 @@ class CopyableHashRow extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Semantics(
+            container: true,
             button: true,
             label: 'Copy transaction hash',
-            value: semanticValue ?? hash,
+            value: hash,
             excludeSemantics: true,
+            onTap: () => _copy(context),
             child: OutlinedButton(
-              onPressed: () {
-                unawaited(copyAndToast(
-                  context,
-                  hash,
-                  message: snackbarMessage,
-                  announce: true,
-                ));
-              },
+              onPressed: () => _copy(context),
               style: color != null
                   ? OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(
@@ -103,5 +97,14 @@ class CopyableHashRow extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  void _copy(BuildContext context) {
+    unawaited(copyAndToast(
+      context,
+      hash,
+      message: snackbarMessage,
+      announce: true,
+    ));
   }
 }

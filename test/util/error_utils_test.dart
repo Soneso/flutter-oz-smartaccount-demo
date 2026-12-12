@@ -323,4 +323,55 @@ void main() {
       expect(withContext.cause, same(wrapped));
     });
   });
+
+  group('classifyError: unverified wallet provenance', () {
+    const contractId =
+        'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+
+    test('an indexer reason adds that a later attempt can succeed', () {
+      final error = SmartAccountWalletException.provenanceUnverified(
+        contractId: contractId,
+        reason: SmartAccountWalletProvenanceReason.indexerTargetIncomplete,
+        details: 'The indexer does not hold its complete creation.',
+      );
+
+      expect(
+        classifyError(error).message,
+        'Wallet $contractId has unverified birth provenance. The indexer '
+        'does not hold its complete creation. A later attempt can succeed. '
+        'Try connecting again later.',
+      );
+    });
+
+    test('only the indexer reasons add the suffix; every other reason keeps '
+        'the SDK message', () {
+      const indexerReasons = {
+        SmartAccountWalletProvenanceReason.indexerTargetIncomplete,
+        SmartAccountWalletProvenanceReason.indexerReducerErrors,
+        SmartAccountWalletProvenanceReason.indexerMalformed,
+      };
+      for (final reason in SmartAccountWalletProvenanceReason.values) {
+        final error = SmartAccountWalletException.provenanceUnverified(
+          contractId: contractId,
+          reason: reason,
+          details: 'Details.',
+        );
+        final expected = indexerReasons.contains(reason)
+            ? '${error.message} A later attempt can succeed. '
+                  'Try connecting again later.'
+            : error.message;
+        expect(classifyError(error).message, expected, reason: reason.name);
+      }
+    });
+
+    test('the indexer-behind error keeps the SDK message', () {
+      final error = SmartAccountWalletException.indexerBehind(
+        contractId: contractId,
+        indexedThroughLedger: 100,
+        latestLedger: 120,
+      );
+
+      expect(classifyError(error).message, error.message);
+    });
+  });
 }

@@ -126,10 +126,14 @@ class EditSuccessCard extends StatelessWidget {
             ],
             if (result.error != null) ...[
               const SizedBox(height: 12),
-              SelectableText(
-                result.error!,
-                style: textTheme.bodySmall
-                    ?.copyWith(color: colorScheme.onErrorContainer),
+              // Text, not SelectableText, so the message reaches the
+              // semantics tree as a label.
+              SelectionArea(
+                child: Text(
+                  result.error!,
+                  style: textTheme.bodySmall
+                      ?.copyWith(color: colorScheme.onErrorContainer),
+                ),
               ),
             ],
             if (result.failedStep != null) ...[
@@ -145,9 +149,11 @@ class EditSuccessCard extends StatelessWidget {
               SizedBox(
                 width: double.infinity,
                 child: Semantics(
+                  container: true,
                   button: true,
                   label: 'Done. Close edit context rule screen.',
                   excludeSemantics: true,
+                  onTap: onDone,
                   child: FilledButton(
                     onPressed: onDone,
                     child: const Text('Done'),

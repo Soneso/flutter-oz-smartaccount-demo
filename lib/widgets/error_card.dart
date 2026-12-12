@@ -82,11 +82,16 @@ class _ErrorCardState extends State<ErrorCard> {
                     semanticLabel: '',
                   ),
                   const SizedBox(width: 8),
+                  // SelectionArea keeps the message selectable while Text
+                  // exposes it as a semantics label; a SelectableText reaches
+                  // the web accessibility tree as an empty, disabled textbox.
                   Expanded(
-                    child: SelectableText(
-                      widget.message,
-                      style: textTheme.bodyMedium?.copyWith(
-                        color: colorScheme.onErrorContainer,
+                    child: SelectionArea(
+                      child: Text(
+                        widget.message,
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: colorScheme.onErrorContainer,
+                        ),
                       ),
                     ),
                   ),
