@@ -50,6 +50,7 @@ final class DeployAndProvisionResult {
     required this.deploymentConfirmed,
     required this.xlmBalance,
     this.demoTokenBalance,
+    this.demoMintError,
     this.error,
   });
 
@@ -66,6 +67,10 @@ final class DeployAndProvisionResult {
   /// Refreshed DEMO token balance after minting, or null when minting was
   /// skipped, failed (non-fatal), or deployment failed.
   final String? demoTokenBalance;
+
+  /// The readable DEMO mint failure on a successful deployment whose mint
+  /// failed, null otherwise.
+  final String? demoMintError;
 
   /// Display-ready failure message (including the verbatim confirmed-deployment
   /// failure message when [deploymentConfirmed] is true and [success] is
@@ -217,7 +222,7 @@ Future<DeployAndProvisionResult> deployPendingWalletAndProvision({
     final recipientContractId =
         demoState.currentState.contractId ?? deployResult.contractId;
     onProgress?.call('Deploying demo token...');
-    final demoTokenBalance = await provisionDemoTokens(
+    final provisioning = await provisionDemoTokens(
       service: demoTokenService,
       demoState: demoState,
       activityLog: activityLog,
@@ -230,7 +235,8 @@ Future<DeployAndProvisionResult> deployPendingWalletAndProvision({
       success: true,
       deploymentConfirmed: true,
       xlmBalance: xlmBalance,
-      demoTokenBalance: demoTokenBalance,
+      demoTokenBalance: provisioning.balance,
+      demoMintError: provisioning.mintError,
     );
   });
 }

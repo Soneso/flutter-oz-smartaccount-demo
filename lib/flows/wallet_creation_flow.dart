@@ -58,6 +58,7 @@ final class WalletCreationResult {
     required this.credentialId,
     this.xlmBalance,
     this.demoTokenBalance,
+    this.demoMintError,
     this.transactionHash,
     this.laterStepError,
   });
@@ -76,6 +77,10 @@ final class WalletCreationResult {
   /// DEMO token balance string after minting, or null when pending, not
   /// minted, or balance unavailable.
   final String? demoTokenBalance;
+
+  /// The readable DEMO mint failure when the wallet deployed but the mint
+  /// failed, null otherwise.
+  final String? demoMintError;
 
   /// On-chain transaction hash for the deploy transaction, or null when
   /// deployment is pending, confirmed with a later failure, or the SDK did
@@ -278,13 +283,14 @@ final class WalletCreationFlow {
     await _refreshBalancesIfPossible();
     final xlmBalance = _demoState.currentState.xlmBalance;
     onProgress?.call('Deploying demo token...');
-    final demoTokenBalance = await _attemptMint(sdkResult: sdkResult);
+    final provisioning = await _attemptMint(sdkResult: sdkResult);
 
     return WalletCreationResult(
       contractAddress: sdkResult.contractId,
       credentialId: sdkResult.credentialId,
       xlmBalance: xlmBalance,
-      demoTokenBalance: demoTokenBalance,
+      demoTokenBalance: provisioning.balance,
+      demoMintError: provisioning.mintError,
       transactionHash: sdkResult.transactionHash,
     );
   }
@@ -373,9 +379,9 @@ final class WalletCreationFlow {
   ///
   /// Delegates to [provisionDemoTokens] so the orchestration is identical to
   /// the creation-result and Connect Wallet -> Pending Deployments deploy
-  /// paths. Mint failure is non-fatal: the shared helper logs the curated
-  /// [DemoTokenServiceException.message] when present and returns null.
-  Future<String?> _attemptMint({required OZCreateWalletResult sdkResult}) {
+  /// paths. Mint failure is non-fatal: the shared helper logs it and returns
+  /// it as [DemoTokenProvisioning.mintError].
+  Future<DemoTokenProvisioning> _attemptMint({required OZCreateWalletResult sdkResult}) {
     return provisionDemoTokens(
       service: _demoTokenService,
       demoState: _demoState,

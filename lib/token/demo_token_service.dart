@@ -94,6 +94,16 @@ final class _RpcErrorException extends DemoTokenServiceException {
   const _RpcErrorException(super.detail, {super.cause});
 }
 
+/// Thrown when a confirmed transaction failed because its resource fee did
+/// not cover the refundable fee the apply charged.
+final class _InsufficientRefundableFeeException
+    extends DemoTokenServiceException {
+  const _InsufficientRefundableFeeException(String hash)
+    : super(
+        'Transaction $hash failed on-chain: insufficient refundable fee.',
+      );
+}
+
 // ---------------------------------------------------------------------------
 // Result type
 // ---------------------------------------------------------------------------
@@ -141,9 +151,18 @@ class DemoTokenService {
   ///
   /// Throws [DemoTokenServiceException.notTestnet] immediately if
   /// [networkPassphrase] is not the Stellar testnet passphrase.
-  DemoTokenService({required String rpcUrl, required String networkPassphrase})
-    : _rpcUrl = rpcUrl,
-      _networkPassphrase = networkPassphrase {
+  ///
+  /// [server] replaces the RPC client built from [rpcUrl], and
+  /// [pollInterval] sets the wait between transaction status polls.
+  DemoTokenService({
+    required String rpcUrl,
+    required String networkPassphrase,
+    SorobanServer? server,
+    Duration pollInterval = const Duration(seconds: 5),
+  }) : _rpcUrl = rpcUrl,
+       _networkPassphrase = networkPassphrase,
+       _server = server,
+       _pollInterval = pollInterval {
     // Hard-fail at construction time so the error surfaces immediately,
     // not on the first async network call.
     if (networkPassphrase != config.networkPassphrase) {
@@ -153,6 +172,8 @@ class DemoTokenService {
 
   final String _rpcUrl;
   final String _networkPassphrase;
+  final SorobanServer? _server;
+  final Duration _pollInterval;
 
   // ---------------------------------------------------------------------------
   // Public API
@@ -175,7 +196,7 @@ class DemoTokenService {
       deployerPublicKey: adminId,
     );
 
-    final server = SorobanServer(_rpcUrl);
+    final server = _server ?? SorobanServer(_rpcUrl);
 
     // Fund the admin account if it does not yet exist on testnet.
     // FriendBot is idempotent for already-funded accounts.
@@ -475,7 +496,38 @@ class DemoTokenService {
   }
 
   /// Mints [config.demoTokenMintAmount] DEMO to [recipientContractId].
+  ///
+  /// Submits a second, newly built and simulated mint once when the first
+  /// confirmed result is `insufficient_refundable_fee`. Every other failure,
+  /// a timeout included, is thrown without a second submission.
   Future<void> _mintTokens({
+    required SorobanServer server,
+    required KeyPair adminKeyPair,
+    required String tokenContractId,
+    required String recipientContractId,
+  }) async {
+    try {
+      await _mintOnce(
+        server: server,
+        adminKeyPair: adminKeyPair,
+        tokenContractId: tokenContractId,
+        recipientContractId: recipientContractId,
+      );
+    } on _InsufficientRefundableFeeException {
+      // why: every demo user shares the admin account and the token, so the
+      // state the simulation measured can change before the mint applies.
+      await _mintOnce(
+        server: server,
+        adminKeyPair: adminKeyPair,
+        tokenContractId: tokenContractId,
+        recipientContractId: recipientContractId,
+      );
+    }
+  }
+
+  /// Builds, simulates, signs, and submits one mint transaction with the
+  /// admin account's current sequence number.
+  Future<void> _mintOnce({
     required SorobanServer server,
     required KeyPair adminKeyPair,
     required String tokenContractId,
@@ -609,13 +661,16 @@ class DemoTokenService {
 
     // Poll for inclusion with up to 30 attempts (approximately 150 seconds).
     for (var i = 0; i < 30; i++) {
-      await Future<void>.delayed(const Duration(seconds: 5));
+      await Future<void>.delayed(_pollInterval);
       final txResponse = await server.getTransaction(hash);
 
       if (txResponse.status == GetTransactionResponse.STATUS_SUCCESS) {
         return;
       }
       if (txResponse.status == GetTransactionResponse.STATUS_FAILED) {
+        if (_isInsufficientRefundableFee(txResponse.resultXdr)) {
+          throw _InsufficientRefundableFeeException(hash);
+        }
         throw DemoTokenServiceException.rpcError(
           'Transaction $hash failed on-chain: ${txResponse.resultXdr}',
         );
@@ -626,6 +681,27 @@ class DemoTokenService {
     throw DemoTokenServiceException.rpcError(
       'Timed out waiting for transaction $hash to be included.',
     );
+  }
+
+  /// Returns true when [resultXdr] decodes to a failed transaction whose
+  /// host function failed with `insufficient_refundable_fee`.
+  static bool _isInsufficientRefundableFee(String? resultXdr) {
+    if (resultXdr == null) return false;
+    final XdrTransactionResult result;
+    try {
+      result = XdrTransactionResult.fromBase64EncodedXdrString(resultXdr);
+    } catch (_) {
+      return false;
+    }
+    if (result.result.discriminant != XdrTransactionResultCode.txFAILED) {
+      return false;
+    }
+    final operations = result.result.results;
+    if (operations == null || operations.length != 1) return false;
+    final code = operations.first.tr?.invokeHostFunctionResult?.discriminant;
+    return code ==
+        XdrInvokeHostFunctionResultCode
+            .INVOKE_HOST_FUNCTION_INSUFFICIENT_REFUNDABLE_FEE;
   }
 
   /// Returns true when [error] indicates the WASM is already uploaded.
@@ -673,6 +749,20 @@ final class DemoTokenServiceAdapter implements DemoTokenServiceType {
 // provisionDemoTokens
 // ---------------------------------------------------------------------------
 
+/// Outcome of [provisionDemoTokens].
+final class DemoTokenProvisioning {
+  /// Constructs a provisioning outcome.
+  const DemoTokenProvisioning({this.balance, this.mintError});
+
+  /// DEMO balance string after the post-mint refresh, or null when no mint
+  /// ran, the mint failed, or the balance is unavailable.
+  final String? balance;
+
+  /// The readable mint failure, starting with `DEMO mint failed:`, or null
+  /// when the mint succeeded or did not run.
+  final String? mintError;
+}
+
 /// Orchestrates the DEMO-token deploy + mint for [recipientContractId].
 ///
 /// Used by the wallet-creation auto-deploy path and both pending-deployment
@@ -680,23 +770,23 @@ final class DemoTokenServiceAdapter implements DemoTokenServiceType {
 /// they report identical activity-log lines, write the same demo-state
 /// updates, and chain the same balance refresh on success.
 ///
-/// Returns the DEMO balance string after the post-mint refresh, or null when:
-/// - [service] is null (caller chose to skip provisioning), OR
-/// - the mint failed at any step — failure is non-fatal: an error entry is
-///   appended to [activityLog] (using the [DemoTokenServiceException.message]
-///   field when the exception carries one) and the function returns.
+/// Returns an empty [DemoTokenProvisioning] when [service] is null (caller
+/// chose to skip provisioning). A mint failure is non-fatal: the outcome
+/// carries it as [DemoTokenProvisioning.mintError] (using the
+/// [DemoTokenServiceException.message] field when the exception carries one)
+/// and the same line is appended to [activityLog].
 ///
 /// On success the DEMO token contract id is written into [demoState] via
 /// [DemoStateNotifier.updateDemoTokenContract] and [onRefreshBalances] is
 /// awaited so the DEMO balance label populates immediately.
-Future<String?> provisionDemoTokens({
+Future<DemoTokenProvisioning> provisionDemoTokens({
   required DemoTokenServiceType? service,
   required DemoStateNotifier demoState,
   required ActivityLogNotifier activityLog,
   required Future<void> Function() onRefreshBalances,
   required String recipientContractId,
 }) async {
-  if (service == null) return null;
+  if (service == null) return const DemoTokenProvisioning();
 
   activityLog.info('Minting DEMO tokens...');
   try {
@@ -710,14 +800,17 @@ Future<String?> provisionDemoTokens({
       'DEMO tokens minted to $shortAddr. Contract: $shortToken',
     );
     await onRefreshBalances();
-    return demoState.currentState.demoTokenBalance;
+    return DemoTokenProvisioning(
+      balance: demoState.currentState.demoTokenBalance,
+    );
   } on WebAuthnCancelled {
     rethrow;
   } catch (e) {
     final detail = e is DemoTokenServiceException
         ? e.message
         : classifyError(e).message;
-    activityLog.error('DEMO mint failed: $detail');
-    return null;
+    final mintError = 'DEMO mint failed: $detail';
+    activityLog.error(mintError);
+    return DemoTokenProvisioning(mintError: mintError);
   }
 }

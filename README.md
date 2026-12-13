@@ -16,7 +16,7 @@ Wallet status display with XLM and DEMO token balances, navigation to all other 
 
 ### 2. Wallet Creation
 
-Collects a username, registers a passkey via the platform's WebAuthn provider, deploys a smart account contract to testnet, funds the wallet with XLM via Friendbot, and mints 10,000 DEMO tokens. Displays the credential ID, contract address, transaction hash, and initial balances on completion. With auto-deploy disabled, creation registers the passkey and signs deployment without submitting or connecting: an existing connection is preserved and a disconnected app stays disconnected. Deploy the pending wallet from its creation result or Connect Wallet -> Pending Deployments. A confirmed deployment with a later failure shows that error without a Deploy action.
+Collects a username, registers a passkey via the platform's WebAuthn provider, deploys a smart account contract to testnet, funds the wallet with XLM via Friendbot, and mints 10,000 DEMO tokens. Displays the credential ID, contract address, transaction hash, and initial balances on completion. When the mint fails, the wallet is still created and the result shows "DEMO mint failed:" with the reason in place of a DEMO balance. With auto-deploy disabled, creation registers the passkey and signs deployment without submitting or connecting: an existing connection is preserved and a disconnected app stays disconnected. Deploy the pending wallet from its creation result or Connect Wallet -> Pending Deployments. A confirmed deployment with a later failure shows that error without a Deploy action.
 
 ### 3. Wallet Connection
 

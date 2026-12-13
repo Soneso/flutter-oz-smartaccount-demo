@@ -41,6 +41,7 @@ import '../flows/wallet_creation_test_support.dart'
         MockDemoTokenService,
         MockWalletOperations,
         WalletCreationFixtures;
+import '../token/fake_soroban_server.dart';
 
 // ---------------------------------------------------------------------------
 // Widget builders
@@ -201,6 +202,59 @@ void main() {
           h.demoState.currentState.contractId,
           WalletCreationFixtures.defaultContractId,
         );
+      },
+    );
+
+    testWidgets(
+      'a mint that fails twice with insufficient_refundable_fee shows the '
+      'mint failure on the result card of the created wallet',
+      (tester) async {
+        tester.view.physicalSize = const Size(800, 1400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.reset());
+
+        final server = FakeSorobanServer([
+          FakeSorobanServer.failed(insufficientRefundableFeeXdr),
+          FakeSorobanServer.failed(insufficientRefundableFeeXdr),
+        ]);
+        final h = _buildScreenHarness(
+          defaultDeployedResult: true,
+          demoTokenService: DemoTokenServiceAdapter(
+            DemoTokenService(
+              rpcUrl: config.rpcUrl,
+              networkPassphrase: config.networkPassphrase,
+              server: server,
+              pollInterval: Duration.zero,
+            ),
+          ),
+          fetchBalance:
+              ({
+                required String contract,
+                required String account,
+                required String rpcUrl,
+              }) async => BigInt.from(1000000000),
+        );
+        // The mint encodes the recipient, so it needs a valid C-address.
+        h.walletOps.result = WalletCreationFixtures.validSdkResult(
+          contractId: fakeMintRecipient,
+        );
+
+        await tester.pumpWidget(h.widget);
+
+        await tester.enterText(find.byType(TextField), 'MintFailWallet');
+        await tester.tap(find.widgetWithText(FilledButton, 'Create Wallet'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(DeployedResultCard), findsOneWidget);
+        expect(find.text('Wallet Created Successfully'), findsOneWidget);
+        expect(
+          find.text(
+            'DEMO mint failed: Transaction hash-2 failed on-chain: '
+            'insufficient refundable fee.',
+          ),
+          findsOneWidget,
+        );
+        expect(server.sent, hasLength(2));
       },
     );
 

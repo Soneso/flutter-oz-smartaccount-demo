@@ -22,6 +22,7 @@ import 'result_field.dart';
 /// - Transaction Hash (conditional — omitted when not present in [result])
 /// - Balance section with XLM (always shown when present) and DEMO
 ///   (conditional — shown when [result.demoTokenBalance] is non-null)
+/// - The DEMO mint failure, shown when [result.demoMintError] is non-null
 ///
 /// Footer: "Go to Main Screen" button that pops the current route.
 class DeployedResultCard extends StatelessWidget {
@@ -121,6 +122,13 @@ class DeployedResultCard extends StatelessWidget {
                   fontFamily: 'monospace',
                   color: colorScheme.onSurface,
                 ),
+              ),
+            ],
+            if (result.demoMintError != null) ...[
+              const SizedBox(height: 2),
+              Text(
+                result.demoMintError!,
+                style: textTheme.bodySmall?.copyWith(color: colorScheme.error),
               ),
             ],
             const SizedBox(height: 20),

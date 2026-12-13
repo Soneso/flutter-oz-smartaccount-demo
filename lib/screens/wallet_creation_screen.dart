@@ -461,6 +461,7 @@ class _WalletCreationScreenState extends ConsumerState<WalletCreationScreen> {
           credentialId: result.credentialId,
           xlmBalance: deployResult.xlmBalance,
           demoTokenBalance: deployResult.demoTokenBalance,
+          demoMintError: deployResult.demoMintError,
           transactionHash: result.transactionHash,
         );
         setState(() {

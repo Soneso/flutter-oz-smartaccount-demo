@@ -1,6 +1,8 @@
-/// Unit tests for DemoTokenService deterministic derivation helpers.
+/// Unit tests for DemoTokenService.
 ///
 /// All tests in this file are pure (no network, no I/O). They validate:
+/// - A mint whose confirmed result is insufficient_refundable_fee is rebuilt,
+///   simulated, and submitted once more, and no other failure is retried.
 /// - Admin keypair derivation is stable and produces a valid G-address.
 /// - Token salt derivation is exactly 32 bytes.
 /// - Contract address derivation is deterministic and produces a valid C-address.
@@ -10,6 +12,8 @@ library;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/token/demo_token_service.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
+
+import 'fake_soroban_server.dart';
 
 void main() {
   const testnetPassphrase = 'Test SDF Network ; September 2015';
@@ -153,6 +157,86 @@ void main() {
         alreadyExisted: true,
       );
       expect(result.alreadyExisted, isTrue);
+    });
+  });
+
+  group('DemoTokenService mint resubmission', () {
+    // The same result with the invoke host function code trapped.
+    const trappedXdr = 'AAAAAAAADcv/////AAAAAQAAAAAAAAAY/////gAAAAA=';
+
+    DemoTokenService serviceWith(FakeSorobanServer server) => DemoTokenService(
+      rpcUrl: rpcUrl,
+      networkPassphrase: testnetPassphrase,
+      server: server,
+      pollInterval: Duration.zero,
+    );
+
+    test('rebuilds, simulates, and submits once more, then succeeds', () async {
+      final server = FakeSorobanServer([
+        FakeSorobanServer.failed(insufficientRefundableFeeXdr),
+        FakeSorobanServer.success(),
+      ]);
+
+      final result = await serviceWith(
+        server,
+      ).ensureTokenAndMint(recipientContractId: fakeMintRecipient);
+
+      expect(result.amountMinted, greaterThan(0));
+      expect(server.simulateCalls, 2);
+      expect(server.sent, hasLength(2));
+      // The second mint carries the sequence of a fresh account load.
+      expect(
+        server.sent[1].sequenceNumber,
+        server.sent[0].sequenceNumber + BigInt.one,
+      );
+    });
+
+    test('a second insufficient_refundable_fee result fails the mint', () async {
+      final server = FakeSorobanServer([
+        FakeSorobanServer.failed(insufficientRefundableFeeXdr),
+        FakeSorobanServer.failed(insufficientRefundableFeeXdr),
+      ]);
+
+      await expectLater(
+        serviceWith(server).ensureTokenAndMint(recipientContractId: fakeMintRecipient),
+        throwsA(
+          isA<DemoTokenServiceException>().having(
+            (e) => e.message,
+            'message',
+            'Transaction hash-2 failed on-chain: insufficient refundable fee.',
+          ),
+        ),
+      );
+      expect(server.simulateCalls, 2);
+      expect(server.sent, hasLength(2));
+    });
+
+    test('another failure code is not retried', () async {
+      final server = FakeSorobanServer([FakeSorobanServer.failed(trappedXdr)]);
+
+      await expectLater(
+        serviceWith(server).ensureTokenAndMint(recipientContractId: fakeMintRecipient),
+        throwsA(isA<DemoTokenServiceException>()),
+      );
+      expect(server.simulateCalls, 1);
+      expect(server.sent, hasLength(1));
+    });
+
+    test('a timeout is not retried', () async {
+      final server = FakeSorobanServer(const []);
+
+      await expectLater(
+        serviceWith(server).ensureTokenAndMint(recipientContractId: fakeMintRecipient),
+        throwsA(
+          isA<DemoTokenServiceException>().having(
+            (e) => e.message,
+            'message',
+            'Timed out waiting for transaction hash-1 to be included.',
+          ),
+        ),
+      );
+      expect(server.simulateCalls, 1);
+      expect(server.sent, hasLength(1));
     });
   });
 }
