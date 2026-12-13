@@ -19,6 +19,7 @@ import 'package:smart_account_demo/state/demo_state.dart';
 import 'package:smart_account_demo/util/format_utils.dart'
     show truncateCredentialId;
 import 'package:smart_account_demo/widgets/loading_button.dart';
+import 'package:smart_account_demo/widgets/signer_picker_sheet.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import '../flows/context_rule_test_support.dart';
@@ -987,6 +988,317 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
     }
+
+    testWidgets(
+      'a sole Stellar account signer goes through the picker, not the '
+      'connected passkey',
+      (tester) async {
+        tester.view.physicalSize = const Size(1080, 2400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+        final mgr = MockContextRuleFlowManager()
+          ..rules = [
+            ruleZero([OZDelegatedSigner(fixtureDelegatedAddress1)]),
+          ];
+        await tester.pumpWidget(_wrap(_makeFlow(manager: mgr), editRuleId: 0));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Rule Name'),
+          'Renamed',
+        );
+        await tester.pumpAndSettle();
+
+        await apply(tester);
+
+        expect(find.text('Select Signers'), findsOneWidget);
+        expect(mgr.editCalls, isEmpty);
+      },
+    );
+
+    Future<void> addDelegated(WidgetTester tester, String address) async {
+      final field = find.widgetWithText(
+        TextField,
+        'Stellar Address (G-address)',
+      );
+      await tester.ensureVisible(field);
+      await tester.enterText(field, address);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Add Delegated Signer'));
+      await tester.tap(find.text('Add Delegated Signer'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> confirmBothPasskeys(WidgetTester tester) async {
+      final boxes = find.descendant(
+        of: find.byType(SignerPickerSheet),
+        matching: find.byType(Checkbox),
+      );
+      await tester.tap(boxes.at(0));
+      await tester.pump();
+      await tester.tap(boxes.at(1));
+      await tester.pump();
+      await tester.tap(find.text('Confirm (2 selected)'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+
+    void useTallSurface(WidgetTester tester) {
+      tester.view.physicalSize = const Size(1080, 3000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+    }
+
+    testWidgets(
+      'a signer added to the policy-free rule 0 opens the picker again before '
+      'the second addition, and dismissing it stops the edit',
+      (tester) async {
+        useTallSurface(tester);
+        final a = passkey('cred-a');
+        final b = passkey('cred-b');
+        final mgr = MockContextRuleFlowManager()
+          ..rules = [ruleZero([a, b])]
+          ..editResults['addDelegated'] = successResult();
+        mgr.onEditOp = (op) {
+          final current = mgr.rules.single.signers;
+          mgr.rules = [
+            ruleZero([
+              ...current,
+              OZDelegatedSigner(
+                current.length == 2
+                    ? fixtureDelegatedAddress1
+                    : fixtureDelegatedAddress2,
+              ),
+            ]),
+          ];
+        };
+        await tester.pumpWidget(_wrap(_makeFlow(manager: mgr), editRuleId: 0));
+        await tester.pumpAndSettle();
+        await addDelegated(tester, fixtureDelegatedAddress1);
+        await addDelegated(tester, fixtureDelegatedAddress2);
+
+        await apply(tester);
+        expect(find.text('Select Signers'), findsOneWidget);
+        await confirmBothPasskeys(tester);
+
+        expect(mgr.editCallCounts['addDelegated'], 1);
+        expect(find.text('Select Signers Again'), findsOneWidget);
+
+        // The form shows a progress indicator while the edit waits, so the
+        // sheet animations are pumped by their duration instead of settled.
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.tap(
+          find.descendant(
+            of: find.byType(SignerPickerSheet),
+            matching: find.text('Cancel'),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 600));
+
+        expect(find.byType(SignerPickerSheet), findsNothing);
+
+        expect(mgr.editCallCounts['addDelegated'], 1);
+        expect(
+          find.textContaining(
+            'changed the signers this edit needs',
+            skipOffstage: false,
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    for (final secondAddFails in [false, true]) {
+      testWidgets(
+        'a confirmed reselection registers the new signer key for the next '
+        'step and clears it afterwards '
+        '(${secondAddFails ? 'failed' : 'successful'} step)',
+        (tester) async {
+          useTallSurface(tester);
+          final holder = KeyPair.random();
+          final a = passkey('cred-a');
+          final b = passkey('cred-b');
+          final mgr = MockContextRuleFlowManager()
+            ..rules = [ruleZero([a, b])]
+            ..editResults['addDelegated'] = successResult();
+          Set<String>? registeredAtSecondAdd;
+          late final ContextRuleFlowWithManagerDeps deps;
+          mgr.onEditOp = (op) {
+            final count = mgr.editCallCounts['addDelegated']!;
+            if (count == 1) {
+              mgr.rules = [
+                ruleZero([a, b, OZDelegatedSigner(holder.accountId)]),
+              ];
+            } else {
+              registeredAtSecondAdd =
+                  deps.fakeManager.registeredAddresses.toSet();
+              if (secondAddFails) {
+                mgr.editErrors['addDelegated'] = Exception('rejected');
+              }
+            }
+          };
+          deps = ContextRuleFixtures.makeFlowWithManager(manager: mgr);
+          await tester.pumpWidget(_wrap(deps.flow, editRuleId: 0));
+          await tester.pumpAndSettle();
+          await addDelegated(tester, holder.accountId);
+          await addDelegated(tester, fixtureDelegatedAddress2);
+
+          await apply(tester);
+          await confirmBothPasskeys(tester);
+          expect(find.text('Select Signers Again'), findsOneWidget);
+          await tester.pump(const Duration(milliseconds: 600));
+
+          final sheet = find.byType(SignerPickerSheet);
+          await tester.tap(
+            find.descendant(of: sheet, matching: find.text('Enter Key')),
+          );
+          await tester.pump();
+          await tester.enterText(
+            find.descendant(of: sheet, matching: find.byType(TextField)),
+            holder.secretSeed,
+          );
+          await tester.tap(
+            find.descendant(of: sheet, matching: find.text('Verify')),
+          );
+          // The first pump shows the validating state; the verification
+          // runs after a zero-length timer, which the clock reaches only
+          // when it advances.
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 10));
+          final boxes = find.descendant(
+            of: sheet,
+            matching: find.byType(Checkbox),
+          );
+          await tester.tap(boxes.at(0));
+          await tester.pump();
+          await tester.tap(boxes.at(1));
+          await tester.pump();
+          await tester.tap(find.text('Confirm (3 selected)'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 600));
+
+          expect(mgr.editCallCounts['addDelegated'], 2);
+          expect(registeredAtSecondAdd, contains(holder.accountId));
+          expect(deps.fakeManager.registeredAddresses, isEmpty);
+          expect(deps.fakeManager.removeAllCallCount, greaterThan(0));
+        },
+      );
+    }
+
+    for (final secondAddFails in [false, true]) {
+      testWidgets(
+        'an edit that starts with the connected passkey alone clears the key '
+        'of a reselected signer afterwards '
+        '(${secondAddFails ? 'failed' : 'successful'} step)',
+        (tester) async {
+          useTallSurface(tester);
+          final holder = KeyPair.random();
+          // Its credential id is the connected credential of these tests.
+          final connected = passkey('test-credential-id-fixture');
+          final mgr = MockContextRuleFlowManager()
+            ..rules = [ruleZero([connected])]
+            ..editResults['addDelegated'] = successResult();
+          Set<String>? registeredAtSecondAdd;
+          late final ContextRuleFlowWithManagerDeps deps;
+          mgr.onEditOp = (op) {
+            final count = mgr.editCallCounts['addDelegated']!;
+            if (count == 1) {
+              mgr.rules = [
+                ruleZero([connected, OZDelegatedSigner(holder.accountId)]),
+              ];
+            } else {
+              registeredAtSecondAdd =
+                  deps.fakeManager.registeredAddresses.toSet();
+              if (secondAddFails) {
+                mgr.editErrors['addDelegated'] = Exception('rejected');
+              }
+            }
+          };
+          deps = ContextRuleFixtures.makeFlowWithManager(manager: mgr);
+          await tester.pumpWidget(_wrap(deps.flow, editRuleId: 0));
+          await tester.pumpAndSettle();
+          await addDelegated(tester, holder.accountId);
+          await addDelegated(tester, fixtureDelegatedAddress2);
+
+          await apply(tester);
+          expect(find.text('Select Signers'), findsNothing);
+          expect(find.text('Select Signers Again'), findsOneWidget);
+          await tester.pump(const Duration(milliseconds: 600));
+
+          final sheet = find.byType(SignerPickerSheet);
+          await tester.tap(
+            find.descendant(of: sheet, matching: find.text('Enter Key')),
+          );
+          await tester.pump();
+          await tester.enterText(
+            find.descendant(of: sheet, matching: find.byType(TextField)),
+            holder.secretSeed,
+          );
+          await tester.tap(
+            find.descendant(of: sheet, matching: find.text('Verify')),
+          );
+          // The first pump shows the validating state; the verification
+          // runs after a zero-length timer, which the clock reaches only
+          // when it advances.
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 10));
+          await tester.tap(find.text('Confirm (2 selected)'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 600));
+
+          expect(mgr.editCallCounts['addDelegated'], 2);
+          expect(registeredAtSecondAdd, contains(holder.accountId));
+          expect(deps.fakeManager.registeredAddresses, isEmpty);
+        },
+      );
+    }
+
+    testWidgets(
+      'an edit of a rule that does not authorize it opens the picker once',
+      (tester) async {
+        useTallSurface(tester);
+        final mgr = MockContextRuleFlowManager()
+          ..rules = [
+            ruleZero([passkey('cred-a'), passkey('cred-b')]),
+            OZParsedContextRule(
+              id: 1,
+              contextType: const OZContextRuleTypeCallContract(
+                'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+              ),
+              name: 'Token',
+              signers: [OZDelegatedSigner(fixtureDelegatedAddress2)],
+              signerIds: const [5],
+              policies: const <String>[],
+              policyIds: const [],
+            ),
+          ]
+          ..editResults['updateName'] = successResult()
+          ..editResults['addDelegated'] = successResult();
+        await tester.pumpWidget(_wrap(_makeFlow(manager: mgr), editRuleId: 1));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Rule Name'),
+          'Renamed',
+        );
+        await tester.pumpAndSettle();
+        await addDelegated(tester, fixtureDelegatedAddress1);
+
+        await apply(tester);
+        expect(find.text('Select Signers'), findsOneWidget);
+        await confirmBothPasskeys(tester);
+        await tester.pump(const Duration(milliseconds: 600));
+
+        expect(find.text('Select Signers Again'), findsNothing);
+        expect(mgr.editCallCounts['updateName'], 1);
+        expect(mgr.editCallCounts['addDelegated'], 1);
+      },
+    );
 
     testWidgets('a pending signer load holds the edit until it answers', (
       tester,

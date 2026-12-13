@@ -16,6 +16,7 @@ import 'package:smart_account_demo/screens/context_rules_screen.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/context_rule_flow_provider.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
+import 'package:smart_account_demo/widgets/context_rule_card.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import '../flows/context_rule_test_support.dart';
@@ -294,6 +295,103 @@ void main() {
       await tester.pump();
 
       expect(find.text('Remove Rule'), findsAtLeast(1));
+    });
+  });
+
+  group('ContextRulesScreen: removal', () {
+    Future<MockContextRuleFlowManager> openRules(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      // Both rules hold the same Stellar account signer, so the account has
+      // one signer and it is not the connected passkey.
+      final mgr = MockContextRuleFlowManager()
+        ..rules = [makeRule(id: 0), makeRule(id: 2)]
+        ..removeResult = successResult();
+      await tester.pumpWidget(_wrapWithFlow(_makeFlow(manager: mgr)));
+      await tester.pump();
+      await tester.pump();
+      return mgr;
+    }
+
+    Future<void> confirmRemoval(WidgetTester tester) async {
+      await tester.tap(find.text('Remove Rule').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+
+    bool removeEnabled(WidgetTester tester) => tester
+        .widgetList<ContextRuleCard>(find.byType(ContextRuleCard))
+        .every((card) => card.onRemove != null);
+
+    bool removeDisabled(WidgetTester tester) => tester
+        .widgetList<ContextRuleCard>(find.byType(ContextRuleCard))
+        .every((card) => card.onRemove == null);
+
+    testWidgets(
+      'a sole Stellar account signer goes through the picker, not the '
+      'connected passkey',
+      (tester) async {
+        final mgr = await openRules(tester);
+
+        await confirmRemoval(tester);
+
+        expect(find.text('Select Signers'), findsOneWidget);
+        expect(mgr.removeCallCount, 0);
+      },
+    );
+
+    testWidgets(
+      'Remove is disabled from the tap until the signer load answers',
+      (tester) async {
+        final mgr = await openRules(tester);
+        mgr.listGate = Completer<void>();
+
+        await tester.tap(find.text('Remove Rule').first);
+        await tester.pumpAndSettle();
+        expect(removeDisabled(tester), isTrue);
+        await tester.tap(find.text('Remove'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(removeDisabled(tester), isTrue);
+        expect(find.text('Remove Context Rule'), findsNothing);
+
+        mgr.listError = Exception('rules unavailable');
+        mgr.listGate!.complete();
+        await tester.pump();
+        await tester.pump();
+
+        expect(mgr.removeCallCount, 0);
+        expect(removeEnabled(tester), isTrue);
+      },
+    );
+
+    testWidgets('cancelling the dialog enables Remove again', (tester) async {
+      await openRules(tester);
+
+      await tester.tap(find.text('Remove Rule').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(removeEnabled(tester), isTrue);
+    });
+
+    testWidgets('dismissing the picker enables Remove again', (tester) async {
+      final mgr = await openRules(tester);
+
+      await confirmRemoval(tester);
+      expect(find.text('Select Signers'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(mgr.removeCallCount, 0);
+      expect(removeEnabled(tester), isTrue);
     });
   });
 

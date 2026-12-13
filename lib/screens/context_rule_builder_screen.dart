@@ -28,7 +28,12 @@ import '../config/demo_config.dart' as config;
 import '../config/demo_config.dart' show PolicyInfo;
 import '../flows/context_rule_builder_types.dart';
 import '../flows/context_rule_flow.dart';
-import '../flows/signer_info.dart' show Ed25519SignerIdentity, SignerInfo;
+import '../flows/signer_info.dart'
+    show
+        Ed25519SignerIdentity,
+        SignerInfo,
+        SignerRequirement,
+        isConnectedPasskeyOnly;
 import '../navigation/routes.dart';
 import '../state/activity_log_state.dart';
 import '../state/context_rule_flow_provider.dart';
@@ -868,22 +873,28 @@ class _ContextRuleBuilderScreenState
     }
     // A context-rule change is authorized by the wallet's signer set (the
     // SDK selects the authorizing context rule), not solely by the signers
-    // of the rule being edited. Count is the only criterion.
-    final needsMultiSigner = signers.signers.length > 1;
+    // of the rule being edited.
+    final needsMultiSigner = !isConnectedPasskeyOnly(signers.signers);
 
     if (diff != null) {
+      final editDiff = diff;
       if (needsMultiSigner) {
         await _openMultiSignerPickerForEdit(
           flow: flow,
-          diff: diff,
+          diff: editDiff,
           signers: signers,
         );
         return;
       }
-      await _submitEditDirect(
-        flow: flow,
-        diff: diff,
-        selectedSigners: const <OZSelectedSigner>[],
+      // A fresh selection during the edit registers signing material, which
+      // the cleanup clears again.
+      await flow.withCleanupOfDelegatedKeypairs(
+        () => _submitEditDirect(
+          flow: flow,
+          diff: editDiff,
+          selectedSigners: const <OZSelectedSigner>[],
+          selectedFor: signers.requirement,
+        ),
       );
       return;
     }
@@ -972,6 +983,7 @@ class _ContextRuleBuilderScreenState
               flow: flow,
               diff: diff,
               selectedSigners: selected,
+              selectedFor: signers.requirement,
             ),
             classifyError: flow.classifyEditError,
           ),
@@ -1034,10 +1046,59 @@ class _ContextRuleBuilderScreenState
     }
   }
 
+  /// Asks for a fresh signer selection after an applied edit step changed
+  /// the signers the rest of the edit needs. Registers the signing material
+  /// of the picked signers; the caller's cleanup clears it. Returns null when
+  /// the picker is dismissed.
+  Future<List<OZSelectedSigner>?> _reselectSigners(
+    ContextRuleFlow flow,
+    LoadAvailableSignersResult signers,
+  ) async {
+    if (!mounted) return null;
+    ({
+      List<SignerInfo> selected,
+      Map<String, String> delegatedKeyPairs,
+      Map<Ed25519SignerIdentity, Uint8List> ed25519Secrets,
+    })? picked;
+    await SignerPickerSheet.show(
+      context: context,
+      availableSigners: signers.signers,
+      connectedCredentialId: ref.read(demoStateProvider).credentialId,
+      validateDelegatedSecret: flow.validateDelegatedSecret,
+      validateEd25519Secret: ContextRuleFlow.validateEd25519Secret,
+      walletConnector: ref
+          .read(demoStateProvider.notifier)
+          .walletConnectorForUi,
+      ed25519SigningEnabled: true,
+      requirement: signers.requirement,
+      storedCredentialIds: signers.storedCredentialIds,
+      title: 'Select Signers Again',
+      description:
+          'The changes applied so far changed the signers this edit needs. '
+          'Choose the signers for the remaining changes.',
+      onConfirm: (selected, delegatedKeyPairs, ed25519Secrets) {
+        picked = (
+          selected: selected,
+          delegatedKeyPairs: delegatedKeyPairs,
+          ed25519Secrets: ed25519Secrets,
+        );
+      },
+    );
+    final choice = picked;
+    if (choice == null) return null;
+    await flow.registerDelegatedKeypairs(choice.delegatedKeyPairs);
+    await flow.registerEd25519Keypairs(choice.ed25519Secrets);
+    final built = await flow.buildSelectedSigners(choice.selected);
+    return flow.isSinglePasskeyRemoval(built)
+        ? const <OZSelectedSigner>[]
+        : built;
+  }
+
   Future<void> _submitEditDirect({
     required ContextRuleFlow flow,
     required ContextRuleEditDiff diff,
     required List<OZSelectedSigner> selectedSigners,
+    required SignerRequirement? selectedFor,
   }) async {
     setState(() {
       _isSubmitting = true;
@@ -1051,6 +1112,8 @@ class _ContextRuleBuilderScreenState
       result = await flow.submitContextRuleEdits(
         diff: resolved,
         selectedSigners: selectedSigners,
+        selectedFor: selectedFor,
+        reselect: (signers) => _reselectSigners(flow, signers),
         onProgress: (msg) {
           if (!mounted) return;
           setState(() {

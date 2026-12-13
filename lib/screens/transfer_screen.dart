@@ -497,18 +497,6 @@ class _TransferScreenState extends ConsumerState<TransferScreen> {
     return true;
   }
 
-  /// True when [signers] is empty or holds only the connected passkey. A
-  /// single delegated or Ed25519 signer must use the picker so the user can
-  /// pair the wallet or enter the secret key.
-  static bool _isSingleSignerFastPath(List<SignerInfo> signers) {
-    if (signers.isEmpty) return true;
-    if (signers.length == 1) {
-      final s = signers.first;
-      return s.kind == SignerKind.passkey && s.isConnectedCredential;
-    }
-    return false;
-  }
-
   // -------------------------------------------------------------------------
   // Handlers
   // -------------------------------------------------------------------------
@@ -571,8 +559,8 @@ class _TransferScreenState extends ConsumerState<TransferScreen> {
     }
 
     // Fast path is only safe when the SDK can resolve the signer without user
-    // interaction (see _isSingleSignerFastPath).
-    if (_isSingleSignerFastPath(signers.signers)) {
+    // interaction (see isConnectedPasskeyOnly).
+    if (isConnectedPasskeyOnly(signers.signers)) {
       await _executeSingleSignerTransfer(
         flow: flow,
         tokenContract: tokenContract,

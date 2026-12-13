@@ -23,7 +23,7 @@ import '../flows/signer_info.dart'
         Ed25519SignerIdentity,
         LoadAvailableSignersResult,
         SignerInfo,
-        SignerKind;
+        isConnectedPasskeyOnly;
 import '../flows/transfer_flow.dart' show TransferFlow;
 import '../navigation/routes.dart';
 import '../state/approve_flow_provider.dart';
@@ -647,18 +647,6 @@ class _ApproveScreenState extends ConsumerState<ApproveScreen> {
     return true;
   }
 
-  /// True when [signers] is empty or holds only the connected passkey. A
-  /// single delegated or Ed25519 signer must use the picker so the user can
-  /// pair the wallet or enter the secret key.
-  static bool _isSingleSignerFastPath(List<SignerInfo> signers) {
-    if (signers.isEmpty) return true;
-    if (signers.length == 1) {
-      final s = signers.first;
-      return s.kind == SignerKind.passkey && s.isConnectedCredential;
-    }
-    return false;
-  }
-
   // -------------------------------------------------------------------------
   // Handlers
   // -------------------------------------------------------------------------
@@ -725,7 +713,7 @@ class _ApproveScreenState extends ConsumerState<ApproveScreen> {
       return;
     }
 
-    if (_isSingleSignerFastPath(signers.signers)) {
+    if (isConnectedPasskeyOnly(signers.signers)) {
       await _executeSingleSigner(
         flow: approveFlow,
         tokenContract: tokenContract,

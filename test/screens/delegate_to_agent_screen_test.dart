@@ -210,6 +210,20 @@ void main() {
       },
     );
 
+    testWidgets(
+      'a sole Stellar account signer goes through the picker, not the '
+      'connected passkey',
+      (tester) async {
+        final manager = MockContextRuleFlowManager()
+          ..rules = [makeRule(id: 0, name: 'Default')];
+
+        await submit(tester, manager);
+
+        expect(find.text('Select Signers'), findsOneWidget);
+        expect(manager.addCallCount, 0);
+      },
+    );
+
     testWidgets('a pending signer load holds the delegation', (tester) async {
       final manager = MockContextRuleFlowManager()
         ..rules = [ruleZero]

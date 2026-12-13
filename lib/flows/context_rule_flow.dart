@@ -52,7 +52,8 @@ import 'signer_info.dart'
         extractSignerInfos,
         loadSignerRequirement,
         LoadAvailableSignersResult,
-        SignerInfo;
+        SignerInfo,
+        SignerRequirement;
 import 'transfer_flow.dart' show TransferFlow;
 
 export 'context_rule_edit_types.dart';
@@ -854,12 +855,20 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   /// each step with a user-facing message; the screen typically threads
   /// this into a spinner label.
   ///
+  /// [selectedSigners] were chosen for the requirement [selectedFor]. When
+  /// an applied step changes that requirement, [reselect] asks for a fresh
+  /// selection before the next step; a null answer, or no [reselect], stops
+  /// the edit there.
+  ///
   /// Throws [StateError] when another edit submission is already in
   /// flight.
   Future<ContextRuleEditResult> submitContextRuleEdits({
     required ContextRuleEditDiff diff,
     required List<OZSelectedSigner> selectedSigners,
     required void Function(String) onProgress,
+    SignerRequirement? selectedFor,
+    Future<List<OZSelectedSigner>?> Function(LoadAvailableSignersResult)?
+    reselect,
   }) async {
     if (_isSubmittingEdits) {
       throw StateError('An edit submission is already in progress.');
@@ -870,14 +879,55 @@ final class ContextRuleFlow with MultiSignerRegistrar {
     final totalOps = diff.totalOperations;
     final hashes = <String>[];
     var completed = 0;
+    var selection = selectedSigners;
+    var requirement = selectedFor;
 
     void progress() => onProgress('Updating rule #$ruleId...');
+
+    // An applied step can change the rule that authorizes the next one, for
+    // example a removed last policy or a signer added to it. Before each
+    // later step the requirement is loaded again; when it changed, the step
+    // runs only with a fresh selection.
+    Future<ContextRuleEditResult?> refreshSelection(String stepName) async {
+      final signers = await loadAvailableSigners();
+      if (!signers.isSuccess) {
+        return _editFailure(
+          completedOps: completed,
+          totalOps: totalOps,
+          failedStep: stepName,
+          rawError:
+              '${signers.error!.message} Edit the rule again to apply the '
+              'remaining changes.',
+          hashes: hashes,
+        );
+      }
+      if (_sameRequiredSigners(signers.requirement, requirement)) return null;
+      final fresh = await reselect?.call(signers);
+      if (fresh == null) {
+        return _editFailure(
+          completedOps: completed,
+          totalOps: totalOps,
+          failedStep: stepName,
+          rawError:
+              'The earlier changes changed the signers this edit needs. Edit '
+              'the rule again to apply the remaining changes.',
+          hashes: hashes,
+        );
+      }
+      selection = fresh;
+      requirement = signers.requirement;
+      return null;
+    }
 
     Future<ContextRuleEditResult?> step({
       required String stepName,
       required Future<OZTransactionResult> Function() call,
       ContextRuleEditResult? Function()? precondition,
     }) async {
+      if (completed > 0) {
+        final stopped = await refreshSelection(stepName);
+        if (stopped != null) return stopped;
+      }
       progress();
       final outcome = await _runStep(
         stepName: stepName,
@@ -901,7 +951,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
           call: () => _contextRuleManager.updateContextRuleName(
             ruleId: ruleId,
             name: diff.newName ?? '',
-            selectedSigners: selectedSigners,
+            selectedSigners: selection,
           ),
         );
         if (f != null) return f;
@@ -924,7 +974,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
           call: () => _contextRuleManager.removeSignerFromRule(
             ruleId: ruleId,
             signerId: entry.onChainId!,
-            selectedSigners: selectedSigners,
+            selectedSigners: selection,
           ),
         );
         if (f != null) return f;
@@ -938,7 +988,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
           call: () => _dispatchAddSigner(
             ruleId: ruleId,
             entry: entry,
-            selectedSigners: selectedSigners,
+            selectedSigners: selection,
           ),
         );
         if (f != null) return f;
@@ -975,7 +1025,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
           call: () => _contextRuleManager.removePolicyFromRule(
             ruleId: ruleId,
             policyId: entry.onChainId!,
-            selectedSigners: selectedSigners,
+            selectedSigners: selection,
           ),
         );
         if (f != null) return f;
@@ -998,7 +1048,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
             ruleId: ruleId,
             policyAddress: entry.address,
             spec: entry.installSpec!,
-            selectedSigners: selectedSigners,
+            selectedSigners: selection,
           ),
         );
         if (f != null) return f;
@@ -1029,7 +1079,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
               ruleId: ruleId,
               policyAddress: entry.address,
               newThreshold: threshold!,
-              selectedSigners: selectedSigners,
+              selectedSigners: selection,
             ),
           );
           if (f != null) return f;
@@ -1055,7 +1105,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
           call: () => _contextRuleManager.removePolicyFromRule(
             ruleId: ruleId,
             policyId: entry.onChainId!,
-            selectedSigners: selectedSigners,
+            selectedSigners: selection,
           ),
         );
         if (fRemove != null) return fRemove;
@@ -1066,7 +1116,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
             ruleId: ruleId,
             policyAddress: entry.address,
             spec: entry.installSpec!,
-            selectedSigners: selectedSigners,
+            selectedSigners: selection,
           ),
         );
         if (fAdd != null) return fAdd;
@@ -1079,7 +1129,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
           call: () => _contextRuleManager.updateContextRuleValidUntil(
             ruleId: ruleId,
             validUntil: diff.newExpiry,
-            selectedSigners: selectedSigners,
+            selectedSigners: selection,
           ),
         );
         if (f != null) return f;
@@ -1145,6 +1195,18 @@ final class ContextRuleFlow with MultiSignerRegistrar {
       bytes[i] = _secureRandom.nextInt(256);
     }
     return bytes;
+  }
+
+  /// True when [a] and [b] require the same signers; no requirement counts
+  /// as requiring none.
+  static bool _sameRequiredSigners(SignerRequirement? a, SignerRequirement? b) {
+    Set<String?> keys(SignerRequirement? r) => {
+      for (final signer in r?.signers ?? const <SignerInfo>[])
+        signer.rawSigner?.uniqueKey,
+    };
+    final left = keys(a);
+    final right = keys(b);
+    return left.length == right.length && left.containsAll(right);
   }
 
   /// Returns a message that names the passkey whose authentication failed

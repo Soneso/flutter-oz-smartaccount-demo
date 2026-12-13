@@ -29,7 +29,8 @@ import '../flows/context_rule_builder_types.dart'
     show OZParsedContextRule, OZSelectedSigner;
 
 import '../flows/context_rule_flow.dart';
-import '../flows/signer_info.dart' show Ed25519SignerIdentity, SignerInfo;
+import '../flows/signer_info.dart'
+    show Ed25519SignerIdentity, SignerInfo, isConnectedPasskeyOnly;
 import '../navigation/routes.dart';
 import '../state/context_rule_flow_provider.dart';
 import '../state/demo_state.dart';
@@ -86,6 +87,11 @@ class _ContextRulesScreenState extends ConsumerState<ContextRulesScreen> {
 
   bool _isRemoving = false;
   int? _removingRuleId;
+
+  /// True from a Remove tap until its removal ends, is cancelled, or fails,
+  /// so a second tap starts nothing while the dialog, the signer load or the
+  /// picker is open.
+  bool _removalPending = false;
 
   // -------------------------------------------------------------------------
   // Lifecycle
@@ -183,67 +189,77 @@ class _ContextRulesScreenState extends ConsumerState<ContextRulesScreen> {
 
   Future<void> _onRemoveTap(OZParsedContextRule rule) async {
     final flow = _flow;
-    if (flow == null || _isRemoving) return;
+    if (flow == null || _isRemoving || _removalPending) return;
+    setState(() => _removalPending = true);
 
-    final canRemove = _rules.length > 1;
+    // Set when the picker hands the removal to its confirm handler, which
+    // ends the pending state itself.
+    var handedOff = false;
+    try {
+      final canRemove = _rules.length > 1;
 
-    final confirmed = await RemoveContextRuleDialog.show(
-      context: context,
-      rule: rule,
-      canRemove: canRemove,
-    );
+      final confirmed = await RemoveContextRuleDialog.show(
+        context: context,
+        rule: rule,
+        canRemove: canRemove,
+      );
 
-    if (!confirmed || !mounted) return;
+      if (!confirmed || !mounted) return;
 
-    // Load signers for multi-signer check. A failure to load means we cannot
-    // safely route through the single-signer fast path, so surface the
-    // error and abort.
-    final result = await flow.loadAvailableSigners();
-    if (!mounted) return;
+      // Load signers for multi-signer check. A failure to load means we
+      // cannot safely route through the single-signer fast path, so surface
+      // the error and abort.
+      final result = await flow.loadAvailableSigners();
+      if (!mounted) return;
 
-    if (!result.isSuccess) {
-      setState(() {
-        _errorMessage = result.error?.message ??
-            'Could not load signers for this account.';
-      });
-      _scrollToTop();
-      return;
+      if (!result.isSuccess) {
+        setState(() {
+          _errorMessage = result.error?.message ??
+              'Could not load signers for this account.';
+        });
+        _scrollToTop();
+        return;
+      }
+
+      final availableSigners = result.signers;
+
+      // If there is only the connected passkey (single-signer path), remove
+      // directly without the picker.
+      if (isConnectedPasskeyOnly(availableSigners)) {
+        await _executeRemoval(rule.id, const <OZSelectedSigner>[]);
+        return;
+      }
+
+      // Multi-signer path: show the signer picker.
+      await SignerPickerSheet.show(
+        context: context,
+        availableSigners: availableSigners,
+        connectedCredentialId: ref.read(demoStateProvider).credentialId,
+        validateDelegatedSecret: flow.validateDelegatedSecret,
+        validateEd25519Secret: ContextRuleFlow.validateEd25519Secret,
+        walletConnector:
+            ref.read(demoStateProvider.notifier).walletConnectorForUi,
+        ed25519SigningEnabled: true,
+        requirement: result.requirement,
+        storedCredentialIds: result.storedCredentialIds,
+        title: 'Select Signers',
+        description: 'Choose which signers co-authorize removing this context '
+            'rule. For Stellar account signers, enter the secret key to '
+            'enable signing.',
+        onConfirm: (selectedSigners, delegatedKeyPairs, ed25519Secrets) {
+          handedOff = true;
+          unawaited(_onSignerPickerConfirm(
+            rule: rule,
+            selectedSigners: selectedSigners,
+            delegatedKeyPairs: delegatedKeyPairs,
+            ed25519Secrets: ed25519Secrets,
+            flow: flow,
+          ));
+        },
+      );
+    } finally {
+      if (!handedOff && mounted) setState(() => _removalPending = false);
     }
-
-    final availableSigners = result.signers;
-
-    // If there is only the connected passkey (single-signer path), remove
-    // directly without the picker.
-    if (availableSigners.length <= 1) {
-      await _executeRemoval(rule.id, const <OZSelectedSigner>[]);
-      return;
-    }
-
-    // Multi-signer path — show the signer picker.
-    await SignerPickerSheet.show(
-      context: context,
-      availableSigners: availableSigners,
-      connectedCredentialId: ref.read(demoStateProvider).credentialId,
-      validateDelegatedSecret: flow.validateDelegatedSecret,
-      validateEd25519Secret: ContextRuleFlow.validateEd25519Secret,
-      walletConnector: ref.read(demoStateProvider.notifier).walletConnectorForUi,
-      ed25519SigningEnabled: true,
-      requirement: result.requirement,
-      storedCredentialIds: result.storedCredentialIds,
-      title: 'Select Signers',
-      description: 'Choose which signers co-authorize removing this context '
-          'rule. For Stellar account signers, enter the secret key to enable '
-          'signing.',
-      onConfirm: (selectedSigners, delegatedKeyPairs, ed25519Secrets) {
-        unawaited(_onSignerPickerConfirm(
-          rule: rule,
-          selectedSigners: selectedSigners,
-          delegatedKeyPairs: delegatedKeyPairs,
-          ed25519Secrets: ed25519Secrets,
-          flow: flow,
-        ));
-      },
-    );
   }
 
   /// Picker-confirm handler.
@@ -286,6 +302,8 @@ class _ContextRulesScreenState extends ConsumerState<ContextRulesScreen> {
         });
         _scrollToTop();
       }
+    } finally {
+      if (mounted) setState(() => _removalPending = false);
     }
   }
 
@@ -524,8 +542,10 @@ class _ContextRulesScreenState extends ConsumerState<ContextRulesScreen> {
               },
               canRemove: _rules.length > 1,
               isRemoving: _isRemoving && _removingRuleId == rule.id,
-              onRemove: _isRemoving ? null : () => unawaited(_onRemoveTap(rule)),
-              onEdit: _isRemoving
+              onRemove: _isRemoving || _removalPending
+                  ? null
+                  : () => unawaited(_onRemoveTap(rule)),
+              onEdit: _isRemoving || _removalPending
                   ? null
                   : () => unawaited(_onEditTap(rule)),
             ),

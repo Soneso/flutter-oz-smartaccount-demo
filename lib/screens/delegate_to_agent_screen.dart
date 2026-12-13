@@ -31,7 +31,8 @@ import '../config/demo_config.dart' as config;
 import '../flows/context_rule_flow.dart'
     show ContextRuleFlow, ledgersPerDay, ledgersPerHour;
 import '../flows/delegate_to_agent_flow.dart';
-import '../flows/signer_info.dart' show Ed25519SignerIdentity, SignerInfo;
+import '../flows/signer_info.dart'
+    show Ed25519SignerIdentity, SignerInfo, isConnectedPasskeyOnly;
 import '../navigation/routes.dart';
 import '../state/delegate_to_agent_flow_provider.dart';
 import '../state/demo_state.dart';
@@ -677,7 +678,7 @@ class _DelegateToAgentScreenState
       });
       return;
     }
-    if (signers.signers.length <= 1) {
+    if (isConnectedPasskeyOnly(signers.signers)) {
       await _submit(flow, token, const <OZSelectedSigner>[]);
       return;
     }

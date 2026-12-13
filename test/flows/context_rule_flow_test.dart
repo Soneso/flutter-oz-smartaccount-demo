@@ -20,7 +20,8 @@ import 'package:smart_account_demo/config/demo_config.dart' show PolicyInfo;
 import 'package:smart_account_demo/flows/context_rule_builder_types.dart'
     show ContextRuleResult;
 import 'package:smart_account_demo/flows/context_rule_flow.dart';
-import 'package:smart_account_demo/flows/signer_info.dart' show SignerKind;
+import 'package:smart_account_demo/flows/signer_info.dart'
+    show LoadAvailableSignersResult, SignerInfo, SignerKind;
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
 import 'package:smart_account_demo/util/error_utils.dart'
@@ -341,6 +342,201 @@ void main() {
       expect(result.signers, isEmpty);
       expect(result.error, isNotNull);
       expect(result.error!.message, isNotEmpty);
+    });
+  });
+
+  group('submitContextRuleEdits: a step that changes the authorizing rule',
+      () {
+    final env = MockBuilderEnvironment();
+    final a = _passkey(env, seed: 0x10);
+    final b = _passkey(env, seed: 0x30);
+
+    OZParsedContextRule ruleZero({
+      required List<OZSmartAccountSigner> signers,
+      bool withPolicy = false,
+    }) => OZParsedContextRule(
+      id: 0,
+      contextType: const OZContextRuleTypeDefault(),
+      name: 'Default',
+      signers: signers,
+      signerIds: [for (var i = 0; i < signers.length; i++) i],
+      policies: withPolicy ? const [_spendingPolicyAddress] : const [],
+      policyIds: withPolicy ? const [7] : const [],
+    );
+
+    Set<String?> keysOf(LoadAvailableSignersResult? signers) => {
+      for (final s in signers?.requirement?.signers ?? const <SignerInfo>[])
+        s.rawSigner?.uniqueKey,
+    };
+
+    ContextRuleEditDiff policyReplacement() => ContextRuleEditDiff(
+      ruleId: 0,
+      nameChanged: false,
+      newName: null,
+      newSigners: const <EditSignerEntry>[],
+      removedSigners: const <EditSignerEntry>[],
+      newPolicies: const <EditPolicyEntry>[],
+      removedPolicies: const <EditPolicyEntry>[],
+      modifiedPolicies: [
+        _spendingPolicyEntry(
+          onChainId: 7,
+          installSpec: const PolicyInstallSpecSpendingLimit(
+            amount: '10',
+            decimals: 7,
+            periodLedgers: 17280,
+          ),
+        ),
+      ],
+      expiryChanged: false,
+      newExpiry: null,
+    );
+
+    ContextRuleFlowTestDeps replacementDeps() {
+      final mgr = MockContextRuleFlowManager()
+        ..rules = [ruleZero(signers: [a, b], withPolicy: true)]
+        ..editResults['removePolicy'] = successResult()
+        ..editResults['addSpendingLimit'] = successResult();
+      mgr.onEditOp = (op) {
+        if (op == 'removePolicy') mgr.rules = [ruleZero(signers: [a, b])];
+      };
+      return ContextRuleFixtures.makeFlowWithDeps(
+        manager: mgr,
+        environment: env,
+      );
+    }
+
+    test('removing the last policy asks for every signer before the re-add',
+        () async {
+      final deps = replacementDeps();
+      const fresh = [OZSelectedSignerWallet(fixtureDelegatedAddress1)];
+      LoadAvailableSignersResult? asked;
+
+      final result = await deps.flow.submitContextRuleEdits(
+        diff: policyReplacement(),
+        selectedSigners: const <OZSelectedSigner>[],
+        onProgress: (_) {},
+        reselect: (signers) async {
+          asked = signers;
+          return fresh;
+        },
+      );
+
+      expect(result.success, isTrue);
+      expect(keysOf(asked), {a.uniqueKey, b.uniqueKey});
+      final readd = deps.manager.editCalls.last;
+      expect(readd.op, 'addSpendingLimit');
+      expect(readd.args['selectedSigners'], same(fresh));
+    });
+
+    test('a dismissed reselection stops the edit before the re-add', () async {
+      final deps = replacementDeps();
+
+      final result = await deps.flow.submitContextRuleEdits(
+        diff: policyReplacement(),
+        selectedSigners: const <OZSelectedSigner>[],
+        onProgress: (_) {},
+        reselect: (_) async => null,
+      );
+
+      expect(result.success, isFalse);
+      expect(result.completedOperations, 1);
+      expect(deps.manager.editCallCounts['addSpendingLimit'], isNull);
+    });
+
+    test('a failed reload between steps stops the edit with its message',
+        () async {
+      final deps = replacementDeps();
+      deps.manager.onEditOp = (op) {
+        if (op == 'removePolicy') {
+          deps.manager.listError = Exception('rules unavailable');
+        }
+      };
+
+      final result = await deps.flow.submitContextRuleEdits(
+        diff: policyReplacement(),
+        selectedSigners: const <OZSelectedSigner>[],
+        onProgress: (_) {},
+        reselect: (_) async => fail('no reselection without a loaded rule'),
+      );
+
+      expect(result.success, isFalse);
+      expect(result.completedOperations, 1);
+      expect(result.error, startsWith('Failed to load available signers: '));
+      expect(
+        result.error,
+        endsWith('Edit the rule again to apply the remaining changes.'),
+      );
+      expect(deps.manager.editCallCounts['addSpendingLimit'], isNull);
+    });
+
+    test('without a reselect callback a changed requirement stops the edit',
+        () async {
+      final deps = replacementDeps();
+
+      final result = await deps.flow.submitContextRuleEdits(
+        diff: policyReplacement(),
+        selectedSigners: const <OZSelectedSigner>[],
+        onProgress: (_) {},
+      );
+
+      expect(result.success, isFalse);
+      expect(result.completedOperations, 1);
+      expect(result.error, contains('changed the signers this edit needs'));
+      expect(deps.manager.editCallCounts['addSpendingLimit'], isNull);
+    });
+
+    test('two signer additions to the policy-free authorizing rule ask for '
+        'every signer before the second', () async {
+      final first = OZDelegatedSigner(fixtureDelegatedAddress1);
+      final second = OZDelegatedSigner(fixtureDelegatedAddress2);
+      final mgr = MockContextRuleFlowManager()
+        ..rules = [ruleZero(signers: [a, b])]
+        ..editResults['addDelegated'] = successResult();
+      mgr.onEditOp = (op) {
+        final added = mgr.rules.single.signers;
+        mgr.rules = [
+          ruleZero(signers: [...added, if (added.length == 2) first else second]),
+        ];
+      };
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        manager: mgr,
+        environment: env,
+      );
+      final initial = await deps.flow.loadAvailableSigners();
+      const picked = [OZSelectedSignerWallet(fixtureDelegatedAddress2)];
+      const fresh = [OZSelectedSignerWallet(fixtureDelegatedAddress1)];
+      final asked = <LoadAvailableSignersResult>[];
+
+      final result = await deps.flow.submitContextRuleEdits(
+        diff: ContextRuleEditDiff(
+          ruleId: 0,
+          nameChanged: false,
+          newName: null,
+          newSigners: [
+            EditSignerEntry(signer: first, onChainId: null, isOriginal: false),
+            EditSignerEntry(signer: second, onChainId: null, isOriginal: false),
+          ],
+          removedSigners: const <EditSignerEntry>[],
+          newPolicies: const <EditPolicyEntry>[],
+          removedPolicies: const <EditPolicyEntry>[],
+          modifiedPolicies: const <EditPolicyEntry>[],
+          expiryChanged: false,
+          newExpiry: null,
+        ),
+        selectedSigners: picked,
+        selectedFor: initial.requirement,
+        onProgress: (_) {},
+        reselect: (signers) async {
+          asked.add(signers);
+          return fresh;
+        },
+      );
+
+      expect(result.success, isTrue);
+      expect(asked, hasLength(1));
+      expect(keysOf(asked.single), {a.uniqueKey, b.uniqueKey, first.uniqueKey});
+      expect(mgr.editCalls[0].args['selectedSigners'], same(picked));
+      expect(mgr.editCalls[1].args['selectedSigners'], same(fresh));
     });
   });
 
@@ -1569,9 +1765,11 @@ final class _SequentialMockManager implements ContextRuleFlowManagerType {
     'baseline test.',
   );
 
+  /// The edit reads the rules again between its steps; this account has no
+  /// rule that requires further signers.
   @override
-  Future<List<OZParsedContextRule>> listContextRules() =>
-      _notUsed('listContextRules');
+  Future<List<OZParsedContextRule>> listContextRules() async =>
+      const <OZParsedContextRule>[];
 
   @override
   Future<OZTransactionResult> removeContextRule({

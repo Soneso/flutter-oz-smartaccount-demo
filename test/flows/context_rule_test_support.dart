@@ -140,12 +140,17 @@ final class MockContextRuleFlowManager implements ContextRuleFlowManagerType {
   /// for assertion convenience.
   final List<EditCallRecord> editCalls = <EditCallRecord>[];
 
+  /// Called after each edit operation is recorded, before it answers. Tests
+  /// use it to change [rules] the way the on-chain operation would.
+  void Function(String op)? onEditOp;
+
   Future<OZTransactionResult> _runEditOp(
     String op,
     Map<String, Object?> args,
   ) async {
     editCallCounts[op] = (editCallCounts[op] ?? 0) + 1;
     editCalls.add(EditCallRecord(op: op, args: args));
+    onEditOp?.call(op);
     final e = editErrors[op];
     if (e != null) throw e;
     final r = editResults[op];
