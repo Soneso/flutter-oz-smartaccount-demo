@@ -12,8 +12,9 @@
 ///   register delegated keypairs beforehand via [registerDelegatedKeypairs].
 ///
 /// Signer discovery:
-/// [loadAvailableSigners] fetches context rules and extracts signers so the
-/// screen can decide between the single-signer and multi-signer paths.
+/// [loadAvailableSigners] fetches context rules and extracts signers and the
+/// signer requirement so the screen can decide between the single-signer and
+/// multi-signer paths.
 library;
 
 import 'dart:typed_data';
@@ -205,12 +206,14 @@ final class TransferFlow with MultiSignerRegistrar {
     required MultiSignerManagerType multiSignerManager,
     required ContextRuleManagerType contextRuleManager,
     MainScreenFlow? mainScreenFlow,
+    Future<int> Function()? latestLedger,
   }) : _demoState = demoState,
        _activityLog = activityLog,
        _transactionOperations = transactionOperations,
        _multiSignerManager = multiSignerManager,
        _contextRuleManager = contextRuleManager,
-       _mainScreenFlow = mainScreenFlow;
+       _mainScreenFlow = mainScreenFlow,
+       _latestLedger = latestLedger;
 
   final DemoStateNotifier _demoState;
   final ActivityLogNotifier _activityLog;
@@ -218,6 +221,9 @@ final class TransferFlow with MultiSignerRegistrar {
   final MultiSignerManagerType _multiSignerManager;
   final ContextRuleManagerType _contextRuleManager;
   final MainScreenFlow? _mainScreenFlow;
+
+  /// Reads the latest ledger, against which rule expiry is judged.
+  final Future<int> Function()? _latestLedger;
 
   // ---- MultiSignerRegistrar ----
 
@@ -233,24 +239,47 @@ final class TransferFlow with MultiSignerRegistrar {
   // Public: loadAvailableSigners
   // -------------------------------------------------------------------------
 
-  /// Loads the available signers for the connected smart account.
+  /// Loads the signers of the connected smart account and the signers that a
+  /// transfer or an approval on [tokenContract] must carry, from one read of
+  /// the context rules.
   ///
-  /// Fetches all active context rules via [contextRuleManager.listContextRules]
-  /// and extracts passkey and delegated signer entries. Returns an empty list
-  /// when the wallet is not connected, when no context rules exist, or when
-  /// any error occurs (graceful fallback to single-signer mode).
-  ///
-  /// The connected credential ID from [DemoStateNotifier] is used to mark
-  /// the matching passkey entry with [SignerInfo.isConnectedCredential].
-  Future<List<SignerInfo>> loadAvailableSigners() async {
+  /// The connected credential ID from [DemoStateNotifier] marks the matching
+  /// passkey entry with [SignerInfo.isConnectedCredential]. Returns an empty
+  /// success when the wallet is not connected, and a failure carrying the
+  /// classified error when the rules do not load.
+  Future<LoadAvailableSignersResult> loadAvailableSigners({
+    required String tokenContract,
+  }) async {
     final state = _demoState.currentState;
-    if (!state.isConnected) return const <SignerInfo>[];
-
+    if (!state.isConnected) {
+      return const LoadAvailableSignersResult.success(<SignerInfo>[]);
+    }
     try {
       final rules = await _contextRuleManager.listContextRules();
-      return _extractSigners(rules, connectedCredentialId: state.credentialId);
-    } catch (_) {
-      return const <SignerInfo>[];
+      final signers = _extractSigners(
+        rules,
+        connectedCredentialId: state.credentialId,
+      );
+      // The SDK authorizes the token call as a call to the token contract.
+      final choice = await loadSignerRequirement(
+        rules: rules,
+        context: OZContextRuleTypeCallContract(tokenContract),
+        availableSigners: signers,
+        latestLedger: _latestLedger,
+        storage: _demoState.storage,
+      );
+      return LoadAvailableSignersResult.success(
+        signers,
+        requirement: choice.requirement,
+        storedCredentialIds: choice.storedCredentialIds,
+      );
+    } catch (e) {
+      final classified = classifyError(
+        e,
+        context: 'Failed to load available signers',
+      );
+      _activityLog.error(classified.message);
+      return LoadAvailableSignersResult.failure(classified);
     }
   }
 

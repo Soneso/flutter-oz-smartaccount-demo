@@ -228,6 +228,20 @@ DemoError classifyError(Object error, {String? context}) {
     );
   }
 
+  // The contract reports UnvalidatedContext as a bare error code.
+  if (error is SmartAccountTransactionSimulationFailed &&
+      OZContractErrorCodes.decodeFromSimulationException(error)?.code ==
+          OZContractErrorCodes.unvalidatedContext) {
+    return DemoError(
+      message:
+          '${prefix}The account did not accept the signatures. A rule '
+          'without policies needs a signature from each of its signers, and '
+          'a rule with policies needs the signatures its policies require.',
+      category: DemoErrorCategory.onChain,
+      cause: error,
+    );
+  }
+
   if (error is SmartAccountException) {
     return DemoError(
       message: '$prefix${error.message}',

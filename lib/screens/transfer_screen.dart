@@ -82,11 +82,6 @@ class _TransferScreenState extends ConsumerState<TransferScreen> {
   String? _errorMessage;
   TransferResult? _result;
 
-  // ---- Multi-signer state ----
-
-  List<SignerInfo> _availableSigners = const <SignerInfo>[];
-  bool _signersLoaded = false;
-
   // -------------------------------------------------------------------------
   // Lifecycle
   // -------------------------------------------------------------------------
@@ -98,10 +93,6 @@ class _TransferScreenState extends ConsumerState<TransferScreen> {
     _flow = widget.flow ?? ref.read(transferFlowProvider);
     _recipientController.addListener(_onRecipientChanged);
     _amountController.addListener(_onAmountChanged);
-    // Load available signers once the frame is rendered.
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => unawaited(_loadSigners()),
-    );
   }
 
   @override
@@ -131,21 +122,6 @@ class _TransferScreenState extends ConsumerState<TransferScreen> {
           _amountController.text.isNotEmpty ? error : null;
       _errorMessage = null;
     });
-  }
-
-  // -------------------------------------------------------------------------
-  // Signer loading
-  // -------------------------------------------------------------------------
-
-  Future<void> _loadSigners() async {
-    if (_flow == null) return;
-    final signers = await _flow!.loadAvailableSigners();
-    if (mounted) {
-      setState(() {
-        _availableSigners = signers;
-        _signersLoaded = true;
-      });
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -521,14 +497,13 @@ class _TransferScreenState extends ConsumerState<TransferScreen> {
     return true;
   }
 
-  /// True when no signers have loaded yet, no context-rule signers exist, or
-  /// the only available signer is the connected passkey. A single delegated or
-  /// Ed25519 signer must use the picker so the user can pair the wallet or
-  /// enter the secret key.
-  bool get _shouldUseSingleSignerFastPath {
-    if (!_signersLoaded || _availableSigners.isEmpty) return true;
-    if (_availableSigners.length == 1) {
-      final s = _availableSigners.first;
+  /// True when [signers] is empty or holds only the connected passkey. A
+  /// single delegated or Ed25519 signer must use the picker so the user can
+  /// pair the wallet or enter the secret key.
+  static bool _isSingleSignerFastPath(List<SignerInfo> signers) {
+    if (signers.isEmpty) return true;
+    if (signers.length == 1) {
+      final s = signers.first;
       return s.kind == SignerKind.passkey && s.isConnectedCredential;
     }
     return false;
@@ -573,9 +548,31 @@ class _TransferScreenState extends ConsumerState<TransferScreen> {
     final tokenLabel =
         _selectedToken == TransferFlow.tokenKeyXlm ? 'XLM' : 'DEMO';
 
+    // The form stays disabled from the tap on, so a second tap cannot start
+    // another submission while the signers load.
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    // The signers and the requirement come from the rules as they are now,
+    // so a signer added since the screen opened is included.
+    final signers = await flow.loadAvailableSigners(
+      tokenContract: tokenContract,
+    );
+    if (!mounted) return;
+    if (!signers.isSuccess) {
+      setState(() {
+        _errorMessage =
+            '${signers.error!.message} Tap Transfer to try again.';
+        _isLoading = false;
+      });
+      return;
+    }
+
     // Fast path is only safe when the SDK can resolve the signer without user
-    // interaction (see _shouldUseSingleSignerFastPath).
-    if (_shouldUseSingleSignerFastPath) {
+    // interaction (see _isSingleSignerFastPath).
+    if (_isSingleSignerFastPath(signers.signers)) {
       await _executeSingleSignerTransfer(
         flow: flow,
         tokenContract: tokenContract,
@@ -584,7 +581,9 @@ class _TransferScreenState extends ConsumerState<TransferScreen> {
         tokenLabel: tokenLabel,
       );
     } else {
-      // Multi-signer path: show picker.
+      // Multi-signer path: show picker. Its confirm handler disables the form
+      // again for the submission.
+      setState(() => _isLoading = false);
       await _showSignerPicker(
         context: context,
         flow: flow,
@@ -593,6 +592,7 @@ class _TransferScreenState extends ConsumerState<TransferScreen> {
         amount: amount,
         tokenLabel: tokenLabel,
         state: state,
+        signers: signers,
       );
     }
   }
@@ -639,15 +639,18 @@ class _TransferScreenState extends ConsumerState<TransferScreen> {
     required String amount,
     required String tokenLabel,
     required WalletConnectionState state,
+    required LoadAvailableSignersResult signers,
   }) async {
     await SignerPickerSheet.show(
       context: context,
-      availableSigners: _availableSigners,
+      availableSigners: signers.signers,
       connectedCredentialId: state.credentialId,
       validateDelegatedSecret: flow.validateDelegatedSecret,
       validateEd25519Secret: TransferFlow.validateEd25519Secret,
       walletConnector: ref.read(demoStateProvider.notifier).walletConnectorForUi,
       ed25519SigningEnabled: true,
+      requirement: signers.requirement,
+      storedCredentialIds: signers.storedCredentialIds,
       onConfirm: (selectedSigners, delegatedKeyPairs, ed25519Secrets) async {
         if (!mounted) return;
         setState(() {

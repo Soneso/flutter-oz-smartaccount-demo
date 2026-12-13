@@ -374,4 +374,36 @@ void main() {
       expect(classifyError(error).message, error.message);
     });
   });
+
+  group('classifyError: contract error 3002', () {
+    SmartAccountTransactionSimulationFailed simulationFailure(String header) =>
+        SmartAccountTransactionSimulationFailed.withSimulationData(
+          'Transaction simulation failed: $header',
+          diagnosticEventsXdr: const <String>[],
+          reportedContractError: SimulateTransactionResponse.fromJson({
+            'result': {'error': header},
+          }).reportedContractError(),
+        );
+
+    test('explains UnvalidatedContext without the contract code', () {
+      final classified = classifyError(
+        simulationFailure('HostError: Error(Contract, #3002)'),
+        context: 'Edit failed',
+      );
+
+      expect(
+        classified.message,
+        'Edit failed: The account did not accept the signatures. A rule '
+        'without policies needs a signature from each of its signers, and a '
+        'rule with policies needs the signatures its policies require.',
+      );
+      expect(classified.category, DemoErrorCategory.onChain);
+    });
+
+    test('keeps the SDK message for another contract code', () {
+      final error = simulationFailure('HostError: Error(Contract, #3006)');
+
+      expect(classifyError(error).message, error.message);
+    });
+  });
 }

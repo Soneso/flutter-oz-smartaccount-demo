@@ -28,6 +28,112 @@ void main() {
   // Scenario 1: Single-signer simple happy path
   // -------------------------------------------------------------------------
 
+  group('TransferFlow.loadAvailableSigners: signer requirement', () {
+    const token = TransferFixtures.nativeTokenContract;
+
+    OZParsedContextRule callContractRule(int id, String contract) =>
+        OZParsedContextRule(
+          id: id,
+          contextType: OZContextRuleTypeCallContract(contract),
+          name: 'rule-$id',
+          signers: [TransferFixtures.secondPasskey],
+          signerIds: [id],
+          policies: const [],
+          policyIds: const [],
+        );
+
+    test('the only Default rule requires both of its passkeys', () async {
+      final deps = TransferFixtures.makeFlowWithDeps(
+        contextRuleManager: MockContextRuleManager()
+          ..rules = [
+            TransferFixtures.defaultRuleWithTwoPasskeys(),
+            callContractRule(1, TransferFixtures.demoTokenContract),
+          ],
+      );
+
+      final choice = await deps.flow.loadAvailableSigners(
+        tokenContract: token,
+      );
+
+      expect(choice.requirement?.ruleName, 'Default');
+      expect(choice.requirement?.signers.map((s) => s.rawSigner), [
+        TransferFixtures.connectedPasskey,
+        TransferFixtures.secondPasskey,
+      ]);
+    });
+
+    test('a rule for the token itself is the only candidate', () async {
+      final deps = TransferFixtures.makeFlowWithDeps(
+        contextRuleManager: MockContextRuleManager()
+          ..rules = [
+            callContractRule(4, token),
+            callContractRule(5, TransferFixtures.demoTokenContract),
+          ],
+      );
+
+      final choice = await deps.flow.loadAvailableSigners(
+        tokenContract: token,
+      );
+
+      expect(choice.requirement?.ruleName, 'rule-4');
+    });
+
+    test('a Default rule and a rule for the token give no requirement',
+        () async {
+      final deps = TransferFixtures.makeFlowWithDeps(
+        contextRuleManager: MockContextRuleManager()
+          ..rules = [
+            TransferFixtures.defaultRuleWithTwoPasskeys(),
+            callContractRule(4, token),
+          ],
+      );
+
+      final choice = await deps.flow.loadAvailableSigners(
+        tokenContract: token,
+      );
+
+      expect(choice.requirement, isNull);
+    });
+
+    test('a rule for the token that expired before the latest ledger does '
+        'not count', () async {
+      final expired = OZParsedContextRule(
+        id: 4,
+        contextType: const OZContextRuleTypeCallContract(token),
+        name: 'expired',
+        signers: [TransferFixtures.secondPasskey],
+        signerIds: const [4],
+        policies: const [],
+        policyIds: const [],
+        validUntil: 999,
+      );
+      final deps = TransferFixtures.makeFlowWithDeps(
+        contextRuleManager: MockContextRuleManager()
+          ..rules = [TransferFixtures.defaultRuleWithTwoPasskeys(), expired],
+        latestLedger: () async => 1000,
+      );
+
+      final choice = await deps.flow.loadAvailableSigners(
+        tokenContract: token,
+      );
+
+      expect(choice.requirement?.ruleName, 'Default');
+    });
+
+    test('a failed ledger lookup fails the load', () async {
+      final deps = TransferFixtures.makeFlowWithDeps(
+        contextRuleManager: MockContextRuleManager()
+          ..rules = [TransferFixtures.defaultRuleWithTwoPasskeys()],
+        latestLedger: () async => throw Exception('ledger unavailable'),
+      );
+
+      final result = await deps.flow.loadAvailableSigners(tokenContract: token);
+
+      expect(result.isSuccess, isFalse);
+      expect(result.requirement, isNull);
+    });
+  });
+
   group('Scenario 1 — single-signer simple, happy path', () {
     test(
       'transfer() returns result on success, balance refresh called',
@@ -833,21 +939,31 @@ void main() {
 
   group('Scenario 16 — kit nil on entry', () {
     test(
-      'loadAvailableSigners returns empty list when not connected',
+      'loadAvailableSigners returns an empty success when not connected',
       () async {
         final deps = TransferFixtures.makeFlowWithDeps(isConnected: false);
-        final signers = await deps.flow.loadAvailableSigners();
-        expect(signers, isEmpty);
+        final result = await deps.flow.loadAvailableSigners(
+          tokenContract: TransferFixtures.nativeTokenContract,
+        );
+        expect(result.isSuccess, isTrue);
+        expect(result.signers, isEmpty);
       },
     );
 
     test(
-      'loadAvailableSigners returns empty list when context rule manager errors',
+      'loadAvailableSigners reports a failure when the context rules do not '
+      'load',
       () async {
         final deps = TransferFixtures.makeFlowWithDeps();
         deps.contextRuleManager.error = Exception('Context rule fetch failed');
-        final signers = await deps.flow.loadAvailableSigners();
-        expect(signers, isEmpty);
+        final result = await deps.flow.loadAvailableSigners(
+          tokenContract: TransferFixtures.nativeTokenContract,
+        );
+        expect(result.isSuccess, isFalse);
+        expect(
+          result.error?.message,
+          startsWith('Failed to load available signers: '),
+        );
       },
     );
   });

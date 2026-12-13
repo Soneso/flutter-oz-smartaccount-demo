@@ -20,6 +20,7 @@ import 'state/demo_state.dart';
 import 'state/theme_mode_provider.dart';
 import 'theme/app_theme.dart';
 import 'util/platform_runtime.dart';
+import 'util/recording_webauthn_provider.dart';
 import 'wallet/wallet_import_connector.dart';
 
 // ---------------------------------------------------------------------------
@@ -60,7 +61,7 @@ Future<void> main() async {
   // MainScreenFlow can access them at initializeKit() time.
   final connector = createImportConnector();
   container.read(demoStateProvider.notifier)
-    ..webAuthnProvider = webAuthnProvider
+    ..webAuthnProvider = RecordingWebAuthnProvider(webAuthnProvider)
     ..storage = storageAdapter
     ..walletConnector = connector
     ..isPhysicalDevice = isPhysicalDevice;

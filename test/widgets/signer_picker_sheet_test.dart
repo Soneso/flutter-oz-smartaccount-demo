@@ -13,6 +13,9 @@
 ///   + Verify path; Connect wallet path; single-wallet invariant; dismiss
 ///   cleanup.
 /// - Confirm / Cancel button paths.
+/// - Required signers: a rule without policies preselects the signers this
+///   device knows, lists the others, and keeps confirm disabled until all
+///   are selected.
 library;
 
 import 'dart:typed_data';
@@ -27,7 +30,14 @@ import 'package:smart_account_demo/util/format_utils.dart' show bytesToHex;
 import 'package:smart_account_demo/wallet/wallet_connector.dart';
 import 'package:smart_account_demo/widgets/signer_picker_sheet.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart'
-    show OZExternalSigner;
+    show
+        OZContextRuleTypeCallContract,
+        OZContextRuleTypeDefault,
+        OZDelegatedSigner,
+        OZExternalSigner,
+        OZParsedContextRule,
+        OZSmartAccountBuilders,
+        OZSmartAccountSigner;
 
 /// Chip / subtitle text the picker derives from [defaultWalletConnectLabel].
 /// Mirrors the runtime "strip Connect " logic in the picker.
@@ -1241,4 +1251,153 @@ void main() {
       );
     }
   });
+
+  group('SignerPickerSheet: required signers', () {
+    testWidgets(
+      'a second passkey on the rule without policies is listed and keeps '
+      'confirm disabled until it is selected',
+      (tester) async {
+        _useLargeSurface(tester);
+        final fixture = _RequiredFixture([_connectedPasskey, _secondPasskey]);
+        await tester.pumpWidget(_wrap(fixture.sheet()));
+
+        expect(find.text('Confirm (1 selected)'), findsOneWidget);
+        expect(_confirmButton(tester).onPressed, isNull);
+        expect(find.text(_requirementText), findsOneWidget);
+        expect(
+          find.text('Passkey ${fixture.label(_secondPasskey)}'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byType(Checkbox).at(1));
+        await tester.pump();
+
+        expect(find.text('Confirm (2 selected)'), findsOneWidget);
+        expect(_confirmButton(tester).onPressed, isNotNull);
+        expect(find.text(_requirementText), findsNothing);
+      },
+    );
+
+    testWidgets('a required passkey stored on this device starts selected',
+        (tester) async {
+      _useLargeSurface(tester);
+      final fixture = _RequiredFixture([_connectedPasskey, _secondPasskey]);
+      await tester.pumpWidget(
+        _wrap(fixture.sheet(stored: {fixture.credentialId(_secondPasskey)})),
+      );
+
+      expect(find.text('Confirm (2 selected)'), findsOneWidget);
+      expect(_confirmButton(tester).onPressed, isNotNull);
+      expect(find.text(_requirementText), findsNothing);
+    });
+
+    testWidgets(
+      'a required Stellar account signer with a connected wallet starts '
+      'selected, and dismissing keeps that wallet session',
+      (tester) async {
+        _useLargeSurface(tester);
+        final connector = _FakeWalletConnector(
+          connectImpl: () async => _delegatedSignerAddress,
+        );
+        await connector.connect();
+        final fixture = _RequiredFixture([
+          _connectedPasskey,
+          OZDelegatedSigner(_delegatedSignerAddress),
+        ]);
+        await tester.pumpWidget(_wrap(fixture.sheet(connector: connector)));
+
+        expect(find.text('Confirm (2 selected)'), findsOneWidget);
+        expect(_confirmButton(tester).onPressed, isNotNull);
+        expect(find.text('$_walletShortLabel - Ready to sign'), findsOneWidget);
+
+        // Dispose the sheet without a confirm.
+        await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+        await tester.pump(const Duration(milliseconds: 10));
+
+        expect(connector.disconnectCallCount, 0);
+      },
+    );
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Required-signer fixtures
+// ---------------------------------------------------------------------------
+
+const _webauthnVerifier =
+    'CB26VN37RCVNTHJZDEPK6IRO2MMTS3Z2IEO5JD5BINY2OOJ5KKJG7NKY';
+const _accountContract =
+    'CAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQTCQKRMFYYDENBWHA5DYPSBFLM';
+const _requirementText =
+    'Rule "Default" has no policies, so every one of its signers must sign. '
+    'Also select:';
+
+final _connectedPasskey = _webAuthnSigner(0x10);
+final _secondPasskey = _webAuthnSigner(0x30);
+
+OZExternalSigner _webAuthnSigner(int seed) => OZExternalSigner.webAuthn(
+  verifierAddress: _webauthnVerifier,
+  publicKey: Uint8List.fromList([
+    0x04,
+    for (var i = 1; i < 65; i++) (seed + i) & 0xFF,
+  ]),
+  credentialId: Uint8List.fromList([for (var i = 0; i < 20; i++) seed + i]),
+);
+
+FilledButton _confirmButton(WidgetTester tester) =>
+    tester.widget<FilledButton>(find.byType(FilledButton));
+
+/// A Default rule without policies over [signers], with the first signer as
+/// the connected passkey.
+final class _RequiredFixture {
+  _RequiredFixture(List<OZSmartAccountSigner> signers)
+    : _connectedCredentialId = OZSmartAccountBuilders
+          .getCredentialIdStringFromSigner(signers.first)! {
+    final rules = [
+      OZParsedContextRule(
+        id: 0,
+        contextType: const OZContextRuleTypeDefault(),
+        name: 'Default',
+        signers: signers,
+        signerIds: [for (var i = 0; i < signers.length; i++) i],
+        policies: const [],
+        policyIds: const [],
+      ),
+    ];
+    infos = extractSignerInfos(
+      rules,
+      connectedCredentialId: _connectedCredentialId,
+    );
+    requirement = signerRequirementFor(
+      rules: rules,
+      context: const OZContextRuleTypeCallContract(_accountContract),
+      availableSigners: infos,
+    );
+  }
+
+  final String _connectedCredentialId;
+  late final List<SignerInfo> infos;
+  late final SignerRequirement? requirement;
+
+  String credentialId(OZExternalSigner signer) =>
+      OZSmartAccountBuilders.getCredentialIdStringFromSigner(signer)!;
+
+  String label(OZExternalSigner signer) => infos
+      .firstWhere((info) => info.credentialId == credentialId(signer))
+      .displayLabel;
+
+  SignerPickerSheet sheet({
+    Set<String> stored = const <String>{},
+    WalletConnector? connector,
+  }) => SignerPickerSheet(
+    availableSigners: infos,
+    connectedCredentialId: _connectedCredentialId,
+    onConfirm: (signers, keypairs, ed25519Secrets) {},
+    onCancel: () {},
+    validateDelegatedSecret: _noOpValidator,
+    validateEd25519Secret: _noOpEd25519Validator,
+    walletConnector: connector,
+    requirement: requirement,
+    storedCredentialIds: stored,
+  );
 }

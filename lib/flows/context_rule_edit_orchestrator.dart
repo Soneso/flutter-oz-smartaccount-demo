@@ -300,7 +300,10 @@ extension _ContextRuleEditOrchestrator on ContextRuleFlow {
     required List<String> hashes,
   }) {
     final String message;
-    if (error is WebAuthnCancelled) {
+    final namedPasskeyFailure = _namedPasskeyFailure(error);
+    if (namedPasskeyFailure != null) {
+      message = namedPasskeyFailure;
+    } else if (error is WebAuthnCancelled) {
       message = 'Passkey authentication cancelled';
       _activityLog.info(message);
     } else if (error is DemoError) {

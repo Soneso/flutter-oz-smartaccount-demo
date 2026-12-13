@@ -9,6 +9,8 @@ library;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/flows/approval_inbox_flow.dart';
+import 'package:smart_account_demo/flows/signer_info.dart'
+    show LoadAvailableSignersResult, SignerInfo;
 import 'package:smart_account_demo/services/coordination_client.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
@@ -206,6 +208,12 @@ final class ApprovalInboxFlowTestDeps {
   List<LogEntry> get logEntries => container.read(activityLogProvider);
 }
 
+/// A signer load for an account whose only signer is the connected passkey:
+/// no rule requires further signers.
+Future<LoadAvailableSignersResult> connectedPasskeyOnlySigners(
+  String target,
+) async => const LoadAvailableSignersResult.success(<SignerInfo>[]);
+
 /// Builds an [ApprovalInboxFlow] wired to a [FakeCoordinationClient] and a
 /// [MockContractCall].
 ///
@@ -219,6 +227,8 @@ ApprovalInboxFlowTestDeps makeInboxFlow({
   MockContractCall? contractCall,
   bool connected = true,
   String? connectedAccount = fixtureSmartAccount,
+  Future<LoadAvailableSignersResult> Function(String target) loadSigners =
+      connectedPasskeyOnlySigners,
 }) {
   final container = ProviderContainer();
   addTearDown(container.dispose);
@@ -232,6 +242,7 @@ ApprovalInboxFlowTestDeps makeInboxFlow({
     activityLog: activityLog,
     resolveContractCall: () => connected ? mockCall : null,
     resolveConnectedAccount: () => connected ? connectedAccount : null,
+    loadSigners: loadSigners,
   );
 
   return ApprovalInboxFlowTestDeps(

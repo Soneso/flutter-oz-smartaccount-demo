@@ -13,9 +13,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../flows/approval_inbox_flow.dart';
 import '../flows/approve_flow.dart' show ContractCallAdapter, ContractCallType;
+import '../flows/signer_info.dart' show LoadAvailableSignersResult;
+import '../util/error_utils.dart' show DemoError, DemoErrorCategory;
 import 'activity_log_state.dart';
 import 'coordination_client_provider.dart';
 import 'demo_state.dart';
+import 'transfer_flow_provider.dart' show buildTransferFlow;
 
 /// Provider for the [ApprovalInboxFlow] instance.
 final approvalInboxFlowProvider = Provider<ApprovalInboxFlow>((ref) {
@@ -39,5 +42,22 @@ final approvalInboxFlowProvider = Provider<ApprovalInboxFlow>((ref) {
     // Resolve the connected smart account on each call so the inbox can scope
     // listings to it and refuse cross-account approvals. Null when disconnected.
     resolveConnectedAccount: () => demoState.currentState.contractId,
+    // The requirement for a call to the target comes from the same load the
+    // transfer screen uses for its token contract.
+    loadSigners: (target) async {
+      final transferFlow = buildTransferFlow(
+        demoState: demoState,
+        activityLog: activityLog,
+      );
+      if (transferFlow == null) {
+        return const LoadAvailableSignersResult.failure(
+          DemoError(
+            message: 'No wallet connected. Connect a wallet to approve.',
+            category: DemoErrorCategory.validation,
+          ),
+        );
+      }
+      return transferFlow.loadAvailableSigners(tokenContract: target);
+    },
   );
 });

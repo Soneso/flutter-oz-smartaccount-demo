@@ -5,6 +5,8 @@
 /// builders and helpers for assembling test dependencies.
 library;
 
+import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -113,9 +115,13 @@ final class MockContextRuleManager implements ContextRuleManagerType {
   Object? error;
   int callCount = 0;
 
+  /// When set, [listContextRules] waits for it before answering.
+  Completer<void>? gate;
+
   @override
   Future<List<OZParsedContextRule>> listContextRules() async {
     callCount++;
+    await gate?.future;
     final e = error;
     if (e != null) throw e;
     return rules;
@@ -256,6 +262,43 @@ final class TransferFixtures {
   static const String demoTokenContract =
       'CDEMO12345678901234567890123456789012345678901234567890123456';
 
+  /// The connected passkey: its credential id is [defaultCredentialId].
+  static final OZExternalSigner connectedPasskey = _webAuthnSigner(
+    base64Url.decode(base64Url.normalize(defaultCredentialId)),
+    seed: 0x10,
+  );
+
+  /// A second passkey of the account, not stored on this device.
+  static final OZExternalSigner secondPasskey = _webAuthnSigner(
+    Uint8List.fromList([for (var i = 0; i < 20; i++) 0x30 + i]),
+    seed: 0x30,
+  );
+
+  /// Rule 0 of a new account after a second passkey joined it: a Default
+  /// rule without policies over [connectedPasskey] and [secondPasskey].
+  static OZParsedContextRule defaultRuleWithTwoPasskeys() =>
+      OZParsedContextRule(
+        id: 0,
+        contextType: const OZContextRuleTypeDefault(),
+        name: 'Default',
+        signers: [connectedPasskey, secondPasskey],
+        signerIds: const [0, 1],
+        policies: const [],
+        policyIds: const [],
+      );
+
+  static OZExternalSigner _webAuthnSigner(
+    Uint8List credentialId, {
+    required int seed,
+  }) => OZExternalSigner.webAuthn(
+    verifierAddress: 'CB26VN37RCVNTHJZDEPK6IRO2MMTS3Z2IEO5JD5BINY2OOJ5KKJG7NKY',
+    publicKey: Uint8List.fromList([
+      0x04,
+      for (var i = 1; i < 65; i++) (seed + i) & 0xFF,
+    ]),
+    credentialId: credentialId,
+  );
+
   /// A successful [OZTransactionResult].
   static OZTransactionResult successResult({String? hash}) =>
       OZTransactionResult(success: true, hash: hash ?? defaultTxHash);
@@ -279,6 +322,7 @@ final class TransferFixtures {
     String? credentialId,
     String? demoTokenContractId,
     bool isConnected = true,
+    Future<int> Function()? latestLedger,
   }) {
     final container = ProviderContainer();
     addTearDown(container.dispose);
@@ -305,6 +349,7 @@ final class TransferFixtures {
       transactionOperations: txOps,
       multiSignerManager: multiMgr,
       contextRuleManager: contextMgr,
+      latestLedger: latestLedger,
     );
 
     return TransferFlowTestDeps(

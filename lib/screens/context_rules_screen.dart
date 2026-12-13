@@ -228,6 +228,8 @@ class _ContextRulesScreenState extends ConsumerState<ContextRulesScreen> {
       validateEd25519Secret: ContextRuleFlow.validateEd25519Secret,
       walletConnector: ref.read(demoStateProvider.notifier).walletConnectorForUi,
       ed25519SigningEnabled: true,
+      requirement: result.requirement,
+      storedCredentialIds: result.storedCredentialIds,
       title: 'Select Signers',
       description: 'Choose which signers co-authorize removing this context '
           'rule. For Stellar account signers, enter the secret key to enable '

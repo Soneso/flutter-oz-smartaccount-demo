@@ -11,6 +11,8 @@
 ///   managers directly (enforced via type mismatch at compile time).
 library;
 
+import 'dart:async' show Completer;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +22,7 @@ import 'package:smart_account_demo/screens/transfer_screen.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
 import 'package:smart_account_demo/state/main_screen_flow_provider.dart';
+import 'package:smart_account_demo/widgets/loading_button.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import '../flows/transfer_test_support.dart';
@@ -421,5 +424,188 @@ void main() {
       // Both delegated signers listed; each row exposes a single Checkbox.
       expect(find.byType(Checkbox), findsNWidgets(2));
     });
+  });
+
+  group('TransferScreen: rule without policies', () {
+    Future<void> submit(WidgetTester tester, TransferFlow flow) async {
+      tester.view.physicalSize = const Size(1200, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(_wrapWithFlow(flow));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.enterText(
+        find.byType(TextField).first,
+        TransferFixtures.defaultRecipient,
+      );
+      await tester.enterText(find.byType(TextField).at(1), '5.0');
+      await tester.pump();
+      await tester.tap(find.text('Transfer').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    TextField amountField(WidgetTester tester) =>
+        tester.widget<TextField>(find.byType(TextField).at(1));
+
+    void expectSecondPasskeyRequired(WidgetTester tester) {
+      expect(find.text('Confirm (1 selected)'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Confirm (1 selected)'),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(
+        find.textContaining('Rule "Default" has no policies'),
+        findsOneWidget,
+      );
+    }
+
+    testWidgets(
+      'the picker lists the second passkey of rule 0 and keeps confirm '
+      'disabled',
+      (tester) async {
+        final deps = TransferFixtures.makeFlowWithDeps(
+          contextRuleManager: MockContextRuleManager()
+            ..rules = [TransferFixtures.defaultRuleWithTwoPasskeys()],
+        );
+
+        await submit(tester, deps.flow);
+
+        expectSecondPasskeyRequired(tester);
+      },
+    );
+
+    testWidgets('a pending signer load holds the transfer until it answers', (
+      tester,
+    ) async {
+      final manager = MockContextRuleManager()
+        ..rules = [TransferFixtures.defaultRuleWithTwoPasskeys()]
+        ..gate = Completer<void>();
+      final deps = TransferFixtures.makeFlowWithDeps(
+        contextRuleManager: manager,
+      );
+
+      await submit(tester, deps.flow);
+
+      expect(find.text('Select Signers'), findsNothing);
+      expect(deps.transactionOps.callCount, 0);
+      expect(amountField(tester).enabled, isFalse);
+      await tester.tap(find.byType(LoadingButton));
+      await tester.pump();
+      expect(manager.callCount, 1);
+
+      manager.gate!.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expectSecondPasskeyRequired(tester);
+      expect(deps.transactionOps.callCount, 0);
+    });
+
+    testWidgets(
+      'a failed signer load shows the error, submits nothing, and the next '
+      'tap loads again',
+      (tester) async {
+        final manager = MockContextRuleManager()
+          ..rules = [TransferFixtures.defaultRuleWithTwoPasskeys()]
+          ..error = Exception('rules unavailable');
+        final deps = TransferFixtures.makeFlowWithDeps(
+          contextRuleManager: manager,
+        );
+
+        await submit(tester, deps.flow);
+
+        expect(
+          find.textContaining('Failed to load available signers'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Tap Transfer to try again.'), findsOneWidget);
+        expect(find.text('Select Signers'), findsNothing);
+        expect(deps.transactionOps.callCount, 0);
+        expect(amountField(tester).enabled, isTrue);
+
+        manager.error = null;
+        await tester.tap(find.text('Transfer').first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expectSecondPasskeyRequired(tester);
+      },
+    );
+
+    testWidgets(
+      'after a cancelled passkey prompt the amount field is enabled and '
+      'accepts input',
+      (tester) async {
+        final deps = TransferFixtures.makeFlowWithDeps(
+          contextRuleManager: MockContextRuleManager()
+            ..rules = [
+              OZParsedContextRule(
+                id: 0,
+                contextType: const OZContextRuleTypeDefault(),
+                name: 'Default',
+                signers: [TransferFixtures.connectedPasskey],
+                signerIds: const [0],
+                policies: const [],
+                policyIds: const [],
+              ),
+            ],
+        );
+        deps.transactionOps.error = makeCancelledError();
+
+        await submit(tester, deps.flow);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Passkey authentication cancelled'), findsOneWidget);
+        expect(amountField(tester).enabled, isTrue);
+        await tester.enterText(find.byType(TextField).at(1), '2');
+        expect(amountField(tester).controller?.text, '2');
+      },
+    );
+
+    testWidgets(
+      'a passkey added to rule 0 after the screen opened is required',
+      (tester) async {
+        final manager = MockContextRuleManager()
+          ..rules = [
+            OZParsedContextRule(
+              id: 0,
+              contextType: const OZContextRuleTypeDefault(),
+              name: 'Default',
+              signers: [TransferFixtures.connectedPasskey],
+              signerIds: const [0],
+              policies: const [],
+              policyIds: const [],
+            ),
+          ];
+        final deps = TransferFixtures.makeFlowWithDeps(
+          contextRuleManager: manager,
+        );
+        tester.view.physicalSize = const Size(1200, 2400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(_wrapWithFlow(deps.flow));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        manager.rules = [TransferFixtures.defaultRuleWithTwoPasskeys()];
+        await tester.enterText(
+          find.byType(TextField).first,
+          TransferFixtures.defaultRecipient,
+        );
+        await tester.enterText(find.byType(TextField).at(1), '5.0');
+        await tester.pump();
+        await tester.tap(find.text('Transfer').first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        expectSecondPasskeyRequired(tester);
+        expect(deps.transactionOps.callCount, 0);
+      },
+    );
   });
 }

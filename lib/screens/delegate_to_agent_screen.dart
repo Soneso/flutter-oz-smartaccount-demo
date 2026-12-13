@@ -19,14 +19,19 @@
 library;
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart'
+    show OZSelectedSigner;
 
 import '../config/demo_config.dart' as config;
-import '../flows/context_rule_flow.dart' show ledgersPerDay, ledgersPerHour;
+import '../flows/context_rule_flow.dart'
+    show ContextRuleFlow, ledgersPerDay, ledgersPerHour;
 import '../flows/delegate_to_agent_flow.dart';
+import '../flows/signer_info.dart' show Ed25519SignerIdentity, SignerInfo;
 import '../navigation/routes.dart';
 import '../state/delegate_to_agent_flow_provider.dart';
 import '../state/demo_state.dart';
@@ -40,6 +45,7 @@ import '../widgets/key_value_row.dart';
 import '../widgets/loading_button.dart';
 import '../widgets/rich_dropdown_item.dart';
 import '../widgets/section_description_card.dart';
+import '../widgets/signer_picker_sheet.dart';
 
 // ---------------------------------------------------------------------------
 // Form option enums
@@ -658,6 +664,101 @@ class _DelegateToAgentScreenState
       _errorMessage = null;
     });
 
+    // The existing signers authorize the new rule. They and the requirement
+    // come from the rules as they are now.
+    final ruleFlow = flow.contextRuleFlow;
+    final signers = await ruleFlow.loadAvailableSigners();
+    if (!mounted) return;
+    if (!signers.isSuccess) {
+      setState(() {
+        _errorMessage =
+            '${signers.error!.message} Tap Delegate to Agent to try again.';
+        _isSubmitting = false;
+      });
+      return;
+    }
+    if (signers.signers.length <= 1) {
+      await _submit(flow, token, const <OZSelectedSigner>[]);
+      return;
+    }
+
+    setState(() => _isSubmitting = false);
+    await SignerPickerSheet.show(
+      context: context,
+      availableSigners: signers.signers,
+      connectedCredentialId: ref.read(demoStateProvider).credentialId,
+      validateDelegatedSecret: ruleFlow.validateDelegatedSecret,
+      validateEd25519Secret: ContextRuleFlow.validateEd25519Secret,
+      walletConnector: ref
+          .read(demoStateProvider.notifier)
+          .walletConnectorForUi,
+      ed25519SigningEnabled: true,
+      requirement: signers.requirement,
+      storedCredentialIds: signers.storedCredentialIds,
+      description:
+          'Choose which signers co-authorize this delegation. For Stellar '
+          'account signers, enter the secret key to enable signing.',
+      onConfirm: (selectedSigners, delegatedKeyPairs, ed25519Secrets) {
+        unawaited(
+          _submitWithPickedSigners(
+            flow: flow,
+            token: token,
+            selectedSigners: selectedSigners,
+            delegatedKeyPairs: delegatedKeyPairs,
+            ed25519Secrets: ed25519Secrets,
+          ),
+        );
+      },
+    );
+  }
+
+  /// Registers the picked signers' material, submits the delegation with
+  /// them, and clears the material again on every path.
+  Future<void> _submitWithPickedSigners({
+    required DelegateToAgentFlow flow,
+    required String token,
+    required List<SignerInfo> selectedSigners,
+    required Map<String, String> delegatedKeyPairs,
+    required Map<Ed25519SignerIdentity, Uint8List> ed25519Secrets,
+  }) async {
+    final ruleFlow = flow.contextRuleFlow;
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
+    try {
+      await ruleFlow.withMultiSignerRegistration(
+        delegatedKeyPairs: delegatedKeyPairs,
+        ed25519Secrets: ed25519Secrets,
+        body: () async {
+          if (!mounted) return;
+          final selected = await ruleFlow.buildSelectedSigners(
+            selectedSigners,
+          );
+          await _submit(
+            flow,
+            token,
+            ruleFlow.isSinglePasskeyRemoval(selected)
+                ? const <OZSelectedSigner>[]
+                : selected,
+          );
+        },
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = ruleFlow.classifyAddRuleError(e);
+        _isSubmitting = false;
+      });
+    }
+  }
+
+  /// Submits the delegation with [selectedSigners] and shows its outcome.
+  Future<void> _submit(
+    DelegateToAgentFlow flow,
+    String token,
+    List<OZSelectedSigner> selectedSigners,
+  ) async {
     try {
       final result = await flow.delegateToAgent(
         agentPublicKey: _agentKeyController.text,
@@ -666,6 +767,7 @@ class _DelegateToAgentScreenState
         periodLedgers: _period.ledgers,
         validUntilOffsetLedgers: _expiry.offset,
         tokenDecimals: _tokenDecimals,
+        selectedSigners: selectedSigners,
       );
       if (!mounted) return;
       if (!result.success) {

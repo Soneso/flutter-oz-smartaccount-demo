@@ -18,7 +18,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import '../flows/signer_info.dart' show Ed25519SignerIdentity, SignerInfo, SignerKind;
+import '../flows/signer_info.dart'
+    show Ed25519SignerIdentity, SignerInfo, SignerKind, SignerRequirement;
 import '../util/format_utils.dart' show bytesToHex;
 import '../util/selected_signer_builder.dart' show SelectedSignerBuilder;
 import '../util/semantic_colors.dart';
@@ -180,8 +181,12 @@ class _Ed25519RowState {
 /// picker-local cache until the user confirms.
 ///
 /// [availableSigners] is the list of signers returned by
-/// [TransferFlow.loadAvailableSigners]. The sheet begins with only the
-/// active passkey selected (if present); all other rows start unchecked.
+/// [TransferFlow.loadAvailableSigners]. The sheet begins with the active
+/// passkey selected (if present). With a [requirement] it also preselects
+/// each required passkey in [storedCredentialIds] and each required Stellar
+/// account signer whose wallet is connected, lists the required signers that
+/// are not selected, and keeps the confirm button disabled until every one
+/// is selected.
 ///
 /// [onConfirm] is called with the list of selected [SignerInfo] entries,
 /// a map of address-to-secret-seed-string for selected delegated signers
@@ -208,6 +213,8 @@ class SignerPickerSheet extends StatefulWidget {
     this.walletConnector,
     this.walletConnectLabel = defaultWalletConnectLabel,
     this.ed25519SigningEnabled = false,
+    this.requirement,
+    this.storedCredentialIds = const <String>{},
     this.title = 'Select Signers',
     this.description =
         'Choose which signers co-authorize this operation. '
@@ -277,6 +284,14 @@ class SignerPickerSheet extends StatefulWidget {
   /// are rendered as a plain selectable row without key entry.
   final bool ed25519SigningEnabled;
 
+  /// The signers the operation must carry, or null when the operation
+  /// accepts any selection.
+  final SignerRequirement? requirement;
+
+  /// Credential ids of the passkeys this device has stored. Required
+  /// passkeys among them start selected.
+  final Set<String> storedCredentialIds;
+
   /// Header title shown at the top of the sheet.
   ///
   /// Defaults to "Select Signers".
@@ -290,7 +305,7 @@ class SignerPickerSheet extends StatefulWidget {
 
   /// Verb prefix shown on the confirm button. The final button label is
   /// `"$confirmLabel ($selectedCount selected)"` and the button is disabled
-  /// when no signers are selected.
+  /// when no signers are selected or a required signer is not selected.
   ///
   /// Defaults to "Confirm".
   final String confirmLabel;
@@ -317,6 +332,8 @@ class SignerPickerSheet extends StatefulWidget {
     WalletConnector? walletConnector,
     String walletConnectLabel = defaultWalletConnectLabel,
     bool ed25519SigningEnabled = false,
+    SignerRequirement? requirement,
+    Set<String> storedCredentialIds = const <String>{},
     String title = 'Select Signers',
     String description =
         'Choose which signers co-authorize this operation. '
@@ -340,6 +357,8 @@ class SignerPickerSheet extends StatefulWidget {
         walletConnector: walletConnector,
         walletConnectLabel: walletConnectLabel,
         ed25519SigningEnabled: ed25519SigningEnabled,
+        requirement: requirement,
+        storedCredentialIds: storedCredentialIds,
         title: title,
         description: description,
         confirmLabel: confirmLabel,
@@ -355,6 +374,13 @@ class _SignerPickerSheetState extends State<SignerPickerSheet> {
   /// Per-index selection flag for every signer. Indices align with
   /// [SignerPickerSheet.availableSigners].
   late final List<bool> _selected;
+
+  /// Indices of the signers [SignerPickerSheet.requirement] names.
+  late final Set<int> _requiredIndices;
+
+  /// Address of the wallet session that was open when the sheet opened.
+  /// The sheet leaves that session open when it is dismissed.
+  String? _walletAtOpen;
 
   /// Verified secret seeds keyed by delegated signer address. Populated as
   /// rows report a successful secret-key verification via the row's
@@ -385,20 +411,43 @@ class _SignerPickerSheetState extends State<SignerPickerSheet> {
   void initState() {
     super.initState();
     _selected = List<bool>.filled(widget.availableSigners.length, false);
+    _walletAtOpen = widget.walletConnector?.connectedAddress;
+
+    final requiredKeys = {
+      for (final signer in widget.requirement?.signers ?? const <SignerInfo>[])
+        ?signer.rawSigner?.uniqueKey,
+    };
+    _requiredIndices = {
+      for (var i = 0; i < widget.availableSigners.length; i++)
+        if (requiredKeys.contains(widget.availableSigners[i].rawSigner?.uniqueKey))
+          i,
+    };
 
     final activeCredentialId = widget.connectedCredentialId;
     for (var i = 0; i < widget.availableSigners.length; i++) {
       final s = widget.availableSigners[i];
-      // Preselect the active passkey, identified by a credential-id match
-      // against the connected credential.
-      if (s.kind == SignerKind.passkey &&
-          activeCredentialId != null &&
-          s.credentialId != null &&
-          s.credentialId == activeCredentialId) {
+      final credentialId = s.credentialId;
+      if (s.kind == SignerKind.passkey && credentialId != null) {
+        // Preselect the active passkey and every required passkey stored on
+        // this device.
+        _selected[i] = credentialId == activeCredentialId ||
+            (_requiredIndices.contains(i) &&
+                widget.storedCredentialIds.contains(credentialId));
+      } else if (s.kind == SignerKind.delegated &&
+          _requiredIndices.contains(i) &&
+          _walletAtOpen != null &&
+          s.address == _walletAtOpen) {
         _selected[i] = true;
+        _activeWalletAddress = s.address;
       }
     }
   }
+
+  /// Required signers that are not selected, in list order.
+  List<SignerInfo> get _missingRequiredSigners => [
+    for (final i in _requiredIndices.toList()..sort())
+      if (!_selected[i]) widget.availableSigners[i],
+  ];
 
   @override
   void dispose() {
@@ -421,6 +470,7 @@ class _SignerPickerSheetState extends State<SignerPickerSheet> {
     final connector = widget.walletConnector;
     if (connector == null) return;
     if (_activeWalletAddress == null) return;
+    if (_activeWalletAddress == _walletAtOpen) return;
     // Fire-and-forget; route teardown does not await futures.
     connector.disconnect().catchError((_) {});
   }
@@ -581,6 +631,7 @@ class _SignerPickerSheetState extends State<SignerPickerSheet> {
     final selectedCount = _selected.where((v) => v).length;
     final confirmLabelText =
         '${widget.confirmLabel} ($selectedCount selected)';
+    final missingRequired = _missingRequiredSigners;
 
     return Padding(
       padding: EdgeInsets.only(
@@ -645,6 +696,14 @@ class _SignerPickerSheetState extends State<SignerPickerSheet> {
               const SizedBox(height: 8),
             ],
 
+            if (missingRequired.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              _MissingRequiredSigners(
+                ruleName: widget.requirement!.ruleName,
+                signers: missingRequired,
+              ),
+            ],
+
             // Validation error
             if (_validationError != null) ...[
               const SizedBox(height: 8),
@@ -672,7 +731,9 @@ class _SignerPickerSheetState extends State<SignerPickerSheet> {
                 const SizedBox(width: 12),
                 Expanded(
                   child: FilledButton(
-                    onPressed: selectedCount == 0 ? null : _onConfirm,
+                    onPressed: selectedCount == 0 || missingRequired.isNotEmpty
+                        ? null
+                        : _onConfirm,
                     style: FilledButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 14),
                     ),
@@ -724,6 +785,7 @@ class _SignerPickerSheetState extends State<SignerPickerSheet> {
         // recreated only when the underlying signer changes.
         key: ValueKey<String>('delegated-row-${signer.address}'),
         signer: signer,
+        initiallyConnected: _selected[index] && activeAddr == signer.address,
         otherWalletBusy: otherWalletBusy,
         walletConnector: widget.walletConnector,
         walletConnectLabel: widget.walletConnectLabel,
@@ -888,6 +950,62 @@ class _SignerPickerSheetState extends State<SignerPickerSheet> {
 }
 
 // ---------------------------------------------------------------------------
+// _MissingRequiredSigners
+// ---------------------------------------------------------------------------
+
+/// Lists the required signers that are not selected yet.
+class _MissingRequiredSigners extends StatelessWidget {
+  const _MissingRequiredSigners({required this.ruleName, required this.signers});
+
+  /// Name of the rule that requires the signers.
+  final String ruleName;
+
+  /// The required signers that are not selected.
+  final List<SignerInfo> signers;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: colorScheme.outlineVariant),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Rule "$ruleName" has no policies, so every one of its '
+              'signers must sign. Also select:',
+              style: textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurface,
+              ),
+            ),
+            for (final signer in signers)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  '${signer.kindLabel} ${signer.displayLabel}',
+                  style: textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // _DelegatedSignerRow
 // ---------------------------------------------------------------------------
 
@@ -906,6 +1024,7 @@ class _SignerPickerSheetState extends State<SignerPickerSheet> {
 class _DelegatedSignerRow extends StatefulWidget {
   const _DelegatedSignerRow({
     required this.signer,
+    required this.initiallyConnected,
     required this.otherWalletBusy,
     required this.walletConnector,
     required this.walletConnectLabel,
@@ -917,6 +1036,10 @@ class _DelegatedSignerRow extends StatefulWidget {
 
   /// The delegated signer this row represents.
   final SignerInfo signer;
+
+  /// Whether the row starts selected with the wallet session that was open
+  /// when the sheet opened. Read once when the row state is created.
+  final bool initiallyConnected;
 
   /// True when a different row currently holds the external wallet session,
   /// in which case this row's Connect button must be disabled.
@@ -951,6 +1074,15 @@ class _DelegatedSignerRowState extends State<_DelegatedSignerRow> {
   /// Mirrors the row's selection bit so the checkbox renders correctly and
   /// the parent stays in sync via [widget.onChanged].
   bool _selected = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initiallyConnected) {
+      _row.status = _DelegatedAuthStatus.walletConnected;
+      _selected = true;
+    }
+  }
 
   @override
   void dispose() {

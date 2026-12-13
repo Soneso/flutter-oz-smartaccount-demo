@@ -12,13 +12,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/flows/approval_inbox_flow.dart';
 import 'package:smart_account_demo/flows/approve_flow.dart'
     show ContractCallType;
+import 'package:smart_account_demo/flows/signer_info.dart'
+    show LoadAvailableSignersResult;
 import 'package:smart_account_demo/services/coordination_client.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/util/error_utils.dart'
-    show contextRuleSelectionPrefix;
+    show DemoError, DemoErrorCategory, contextRuleSelectionPrefix;
+import 'package:smart_account_demo/util/format_utils.dart'
+    show truncateCredentialId;
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import 'approval_inbox_test_support.dart';
+import 'transfer_test_support.dart'
+    show MockContextRuleManager, TransferFixtures;
 
 /// The recipient G-address the transfer fixtures encode in their args.
 const String _fixtureRecipient =
@@ -280,6 +286,102 @@ void main() {
         expect(result.error, contains('TXHASH'));
       },
     );
+  });
+
+  group('ApprovalInboxFlow.approveRequest: signers of the authorizing rule',
+      () {
+    /// Loads the signers through a [TransferFlow] over [rules], as the app
+    /// does, with the connected passkey of [TransferFixtures].
+    Future<LoadAvailableSignersResult> Function(String) loaderOver(
+      List<OZParsedContextRule> rules,
+    ) {
+      final flow = TransferFixtures.makeFlowWithDeps(
+        contextRuleManager: MockContextRuleManager()..rules = rules,
+      ).flow;
+      return (target) => flow.loadAvailableSigners(tokenContract: target);
+    }
+
+    test('a rule without policies and a second passkey blocks the approval',
+        () async {
+      final request = buildRequest(args: transferArgsBase64());
+      final deps = makeInboxFlow(
+        coordination: FakeCoordinationClient(
+          pending: <CoordinationRequest>[request],
+        ),
+        loadSigners: loaderOver([
+          TransferFixtures.defaultRuleWithTwoPasskeys(),
+        ]),
+      );
+
+      final result = await deps.flow.approveRequest(request);
+
+      final second = OZSmartAccountBuilders.getCredentialIdStringFromSigner(
+        TransferFixtures.secondPasskey,
+      )!;
+      expect(result.success, isFalse);
+      expect(
+        result.error,
+        'Rule "Default" has no policies, so this call also needs a signature '
+        'from Passkey ${truncateCredentialId(second)}. This demo approves '
+        'inbox requests with the connected passkey only.',
+      );
+      expect(deps.contractCall.callCount, 0);
+      expect(deps.coordination.lastApprovedId, isNull);
+    });
+
+    test('a rule whose only signer is the connected passkey approves',
+        () async {
+      final request = buildRequest(args: transferArgsBase64());
+      final deps = makeInboxFlow(
+        coordination: FakeCoordinationClient(
+          pending: <CoordinationRequest>[request],
+        ),
+        loadSigners: loaderOver([
+          OZParsedContextRule(
+            id: 0,
+            contextType: const OZContextRuleTypeDefault(),
+            name: 'Default',
+            signers: [TransferFixtures.connectedPasskey],
+            signerIds: const [0],
+            policies: const [],
+            policyIds: const [],
+          ),
+        ]),
+      );
+      deps.contractCall.result = const OZTransactionResult(
+        success: true,
+        hash: 'TXHASH',
+      );
+
+      final result = await deps.flow.approveRequest(request);
+
+      expect(result.success, isTrue);
+      expect(deps.contractCall.callCount, 1);
+    });
+
+    test('a failed signer load submits nothing', () async {
+      final request = buildRequest(args: transferArgsBase64());
+      final deps = makeInboxFlow(
+        coordination: FakeCoordinationClient(
+          pending: <CoordinationRequest>[request],
+        ),
+        loadSigners: (_) async => const LoadAvailableSignersResult.failure(
+          DemoError(
+            message: 'Failed to load available signers: offline.',
+            category: DemoErrorCategory.network,
+          ),
+        ),
+      );
+
+      final result = await deps.flow.approveRequest(request);
+
+      expect(result.success, isFalse);
+      expect(
+        result.error,
+        'Failed to load available signers: offline. Tap Approve to try again.',
+      );
+      expect(deps.contractCall.callCount, 0);
+    });
   });
 
   group('ApprovalInboxFlow.rejectRequest', () {
@@ -658,6 +760,7 @@ void main() {
           activityLog: activityLog,
           resolveContractCall: () => blocking,
           resolveConnectedAccount: () => fixtureSmartAccount,
+          loadSigners: connectedPasskeyOnlySigners,
         );
 
         final firstFuture = flow.approveRequest(request); // in flight, blocked

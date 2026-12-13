@@ -18,7 +18,12 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../flows/approve_flow.dart';
-import '../flows/signer_info.dart' show Ed25519SignerIdentity, SignerInfo, SignerKind;
+import '../flows/signer_info.dart'
+    show
+        Ed25519SignerIdentity,
+        LoadAvailableSignersResult,
+        SignerInfo,
+        SignerKind;
 import '../flows/transfer_flow.dart' show TransferFlow;
 import '../navigation/routes.dart';
 import '../state/approve_flow_provider.dart';
@@ -115,11 +120,6 @@ class _ApproveScreenState extends ConsumerState<ApproveScreen> {
   /// (a newer fetch was started, or the screen was disposed).
   int _allowanceFetchNonce = 0;
 
-  // ---- Multi-signer state ----
-
-  List<SignerInfo> _availableSigners = const <SignerInfo>[];
-  bool _signersLoaded = false;
-
   // ---- Form selection ----
 
   _ExpirationOption _expiration = _ExpirationOption.oneDay;
@@ -133,9 +133,6 @@ class _ApproveScreenState extends ConsumerState<ApproveScreen> {
     super.initState();
     _spenderController.addListener(_onSpenderChanged);
     _amountController.addListener(_onAmountChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_loadSigners());
-    });
   }
 
   @override
@@ -180,17 +177,6 @@ class _ApproveScreenState extends ConsumerState<ApproveScreen> {
     setState(() {
       _amountError = _amountController.text.isNotEmpty ? error : null;
       _errorMessage = null;
-    });
-  }
-
-  Future<void> _loadSigners() async {
-    final flow = _resolveTransferFlow();
-    if (flow == null) return;
-    final signers = await flow.loadAvailableSigners();
-    if (!mounted) return;
-    setState(() {
-      _availableSigners = signers;
-      _signersLoaded = true;
     });
   }
 
@@ -661,14 +647,13 @@ class _ApproveScreenState extends ConsumerState<ApproveScreen> {
     return true;
   }
 
-  /// True when no signers have loaded yet, no context-rule signers exist, or
-  /// the only available signer is the connected passkey. A single delegated or
-  /// Ed25519 signer must use the picker so the user can pair the wallet or
-  /// enter the secret key.
-  bool get _shouldUseSingleSignerFastPath {
-    if (!_signersLoaded || _availableSigners.isEmpty) return true;
-    if (_availableSigners.length == 1) {
-      final s = _availableSigners.first;
+  /// True when [signers] is empty or holds only the connected passkey. A
+  /// single delegated or Ed25519 signer must use the picker so the user can
+  /// pair the wallet or enter the secret key.
+  static bool _isSingleSignerFastPath(List<SignerInfo> signers) {
+    if (signers.isEmpty) return true;
+    if (signers.length == 1) {
+      final s = signers.first;
       return s.kind == SignerKind.passkey && s.isConnectedCredential;
     }
     return false;
@@ -711,7 +696,36 @@ class _ApproveScreenState extends ConsumerState<ApproveScreen> {
     final spender = _spenderController.text.trim();
     final amount = _amountController.text.trim();
 
-    if (_shouldUseSingleSignerFastPath) {
+    final transferFlow = _resolveTransferFlow();
+    if (transferFlow == null) {
+      setState(() {
+        _errorMessage = 'No wallet connected. Please connect a wallet first.';
+      });
+      return;
+    }
+
+    // The form stays disabled from the tap on, so a second tap cannot start
+    // another submission while the signers load.
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
+
+    // The signers and the requirement come from the rules as they are now,
+    // so a signer added since the screen opened is included.
+    final signers = await transferFlow.loadAvailableSigners(
+      tokenContract: tokenContract,
+    );
+    if (!mounted) return;
+    if (!signers.isSuccess) {
+      setState(() {
+        _errorMessage = '${signers.error!.message} Tap Approve to try again.';
+        _isSubmitting = false;
+      });
+      return;
+    }
+
+    if (_isSingleSignerFastPath(signers.signers)) {
       await _executeSingleSigner(
         flow: approveFlow,
         tokenContract: tokenContract,
@@ -723,12 +737,16 @@ class _ApproveScreenState extends ConsumerState<ApproveScreen> {
       // `setState`/`async` work; bail out if the screen was dismissed before
       // we open the picker so we do not push a sheet onto a defunct context.
       if (!mounted) return;
+      // Its confirm handler disables the form again for the submission.
+      setState(() => _isSubmitting = false);
       await _showSignerPicker(
         context: context,
         approveFlow: approveFlow,
+        transferFlow: transferFlow,
         tokenContract: tokenContract,
         spender: spender,
         amount: amount,
+        signers: signers,
       );
     }
   }
@@ -777,28 +795,24 @@ class _ApproveScreenState extends ConsumerState<ApproveScreen> {
   Future<void> _showSignerPicker({
     required BuildContext context,
     required ApproveFlow approveFlow,
+    required TransferFlow transferFlow,
     required String tokenContract,
     required String spender,
     required String amount,
+    required LoadAvailableSignersResult signers,
   }) async {
-    final transferFlow = _resolveTransferFlow();
-    if (transferFlow == null) {
-      setState(() {
-        _errorMessage = 'No wallet connected. Please connect a wallet first.';
-      });
-      return;
-    }
-
     final notifier = ref.read(demoStateProvider.notifier);
 
     await SignerPickerSheet.show(
       context: context,
-      availableSigners: _availableSigners,
+      availableSigners: signers.signers,
       connectedCredentialId: ref.read(demoStateProvider).credentialId,
       validateDelegatedSecret: transferFlow.validateDelegatedSecret,
       validateEd25519Secret: TransferFlow.validateEd25519Secret,
       walletConnector: notifier.walletConnectorForUi,
       ed25519SigningEnabled: true,
+      requirement: signers.requirement,
+      storedCredentialIds: signers.storedCredentialIds,
       description:
           'Choose which signers co-authorize this approval. '
           'For Stellar account signers, enter the secret key to enable signing.',

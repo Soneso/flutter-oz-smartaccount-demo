@@ -5,6 +5,8 @@
 /// no testnet, no network.
 library;
 
+import 'dart:async' show Completer;
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -145,6 +147,109 @@ void main() {
       // affordance so it can be passed to the reference agent.
       expect(find.text('Token Contract'), findsOneWidget);
       expect(find.byTooltip('Copy token contract address'), findsOneWidget);
+    });
+  });
+
+  group('DelegateToAgentScreen: signers load at submission', () {
+    const verifier = 'CB26VN37RCVNTHJZDEPK6IRO2MMTS3Z2IEO5JD5BINY2OOJ5KKJG7NKY';
+    OZExternalSigner passkey(String credential) => OZExternalSigner(
+      verifier,
+      Uint8List.fromList(<int>[
+        ...List<int>.generate(65, (i) => i + 1),
+        ...utf8.encode(credential),
+      ]),
+    );
+    final ruleZero = OZParsedContextRule(
+      id: 0,
+      contextType: const OZContextRuleTypeDefault(),
+      name: 'Default',
+      signers: [passkey('cred-a'), passkey('cred-b')],
+      signerIds: const [0, 1],
+      policies: const <String>[],
+      policyIds: const [],
+    );
+
+    TextField limitField(WidgetTester tester) => tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Spending Limit'),
+    );
+
+    Future<void> submit(
+      WidgetTester tester,
+      MockContextRuleFlowManager manager,
+    ) async {
+      _useTallSurface(tester);
+      await tester.pumpWidget(_wrap(_makeFlow(manager)));
+      await tester.pump();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Agent Ed25519 Public Key (hex)'),
+        Util.bytesToHex(Uint8List.fromList(KeyPair.random().publicKey)),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Spending Limit'),
+        '100',
+      );
+      await tester.pump();
+      await tester.tap(find.byType(LoadingButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+
+    testWidgets(
+      'rule 0 without policies opens the picker with both passkeys required',
+      (tester) async {
+        final manager = MockContextRuleFlowManager()..rules = [ruleZero];
+
+        await submit(tester, manager);
+
+        expect(find.text('Select Signers'), findsOneWidget);
+        expect(
+          find.textContaining('Rule "Default" has no policies'),
+          findsOneWidget,
+        );
+        expect(manager.addCallCount, 0);
+      },
+    );
+
+    testWidgets('a pending signer load holds the delegation', (tester) async {
+      final manager = MockContextRuleFlowManager()
+        ..rules = [ruleZero]
+        ..listGate = Completer<void>();
+
+      await submit(tester, manager);
+
+      expect(find.text('Select Signers'), findsNothing);
+      expect(manager.addCallCount, 0);
+      expect(limitField(tester).enabled, isFalse);
+      await tester.tap(find.byType(LoadingButton));
+      await tester.pump();
+      expect(manager.listCallCount, 1);
+
+      manager.listGate!.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      expect(find.text('Select Signers'), findsOneWidget);
+      expect(manager.addCallCount, 0);
+    });
+
+    testWidgets('a failed signer load shows the error and submits nothing', (
+      tester,
+    ) async {
+      final manager = MockContextRuleFlowManager()
+        ..listError = Exception('rules unavailable');
+
+      await submit(tester, manager);
+
+      expect(
+        find.textContaining('Failed to load available signers'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Tap Delegate to Agent to try again.'),
+        findsOneWidget,
+      );
+      expect(manager.addCallCount, 0);
+      expect(limitField(tester).enabled, isTrue);
     });
   });
 }

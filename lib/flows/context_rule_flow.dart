@@ -24,6 +24,7 @@
 /// - [submitContextRuleEdits]      — apply an [ContextRuleEditDiff] sequentially.
 library;
 
+import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -37,6 +38,7 @@ import '../util/format_utils.dart';
 import '../util/keypair_registration.dart';
 import '../util/policy_params_decoder.dart';
 import '../util/policy_type.dart';
+import '../util/recording_webauthn_provider.dart';
 import '../util/selected_signer_builder.dart' show SelectedSignerBuilder;
 import 'context_rule_builder_types.dart'
     show ContextRuleResult, FlowPolicyEntry;
@@ -45,44 +47,23 @@ import 'context_rule_edit_types.dart' as edit_types;
 import 'context_rule_flow_adapters.dart';
 import 'multi_signer_registrar.dart';
 import 'signer_info.dart'
-    show Ed25519SignerIdentity, extractSignerInfos, SignerInfo;
+    show
+        Ed25519SignerIdentity,
+        extractSignerInfos,
+        loadSignerRequirement,
+        LoadAvailableSignersResult,
+        SignerInfo;
 import 'transfer_flow.dart' show TransferFlow;
 
 export 'context_rule_edit_types.dart';
 export 'context_rule_flow_adapters.dart';
+export 'signer_info.dart' show LoadAvailableSignersResult;
 
 part 'context_rule_edit_orchestrator.dart';
 
 // ---------------------------------------------------------------------------
 // ContextRuleFlow
 // ---------------------------------------------------------------------------
-
-/// Result of loading the signer list for the removal flow.
-///
-/// The flow distinguishes "no signers available" (legitimate, empty list)
-/// from "failed to load signers" (network or parse error) so the screen can
-/// surface an error card instead of silently falling back to the
-/// single-signer path.
-final class LoadAvailableSignersResult {
-  /// Constructs a successful result with the loaded [signers] list.
-  const LoadAvailableSignersResult.success(this.signers)
-    : error = null,
-      isSuccess = true;
-
-  /// Constructs a failure result carrying the classified [error].
-  const LoadAvailableSignersResult.failure(this.error)
-    : signers = const <SignerInfo>[],
-      isSuccess = false;
-
-  /// True when the signers list was loaded successfully.
-  final bool isSuccess;
-
-  /// The signers list. Empty when [isSuccess] is false.
-  final List<SignerInfo> signers;
-
-  /// The classified error. Null when [isSuccess] is true.
-  final DemoError? error;
-}
 
 /// Business logic for the context-rules screen.
 ///
@@ -217,7 +198,8 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   // Public: loadAvailableSigners
   // -------------------------------------------------------------------------
 
-  /// Loads all available signers from the connected account's context rules.
+  /// Loads all available signers from the connected account's context rules,
+  /// with the signers a change to those rules requires.
   ///
   /// Returns a [LoadAvailableSignersResult] so callers can distinguish "no
   /// signers found" (a legitimate empty list) from "load failed" (network
@@ -234,7 +216,23 @@ final class ContextRuleFlow with MultiSignerRegistrar {
         rules,
         connectedCredentialId: state.credentialId,
       );
-      return LoadAvailableSignersResult.success(signers);
+      final contractId = state.contractId;
+      if (contractId == null) {
+        return LoadAvailableSignersResult.success(signers);
+      }
+      // A change to the context rules is a call to the account itself.
+      final choice = await loadSignerRequirement(
+        rules: rules,
+        context: OZContextRuleTypeCallContract(contractId),
+        availableSigners: signers,
+        latestLedger: _environment?.getCurrentLedger,
+        storage: _demoState.storage,
+      );
+      return LoadAvailableSignersResult.success(
+        signers,
+        requirement: choice.requirement,
+        storedCredentialIds: choice.storedCredentialIds,
+      );
     } catch (e) {
       final classified = classifyError(
         e,
@@ -370,12 +368,13 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   ///
   /// Delegates to [classifyActionError] with the `'Removal failed'` verb.
   String classifyRemovalError(Object error) {
-    return classifyActionError(
-      error,
-      _activityLog,
-      prefix: 'Removal failed',
-      noun: 'A removal',
-    );
+    return _namedPasskeyFailure(error) ??
+        classifyActionError(
+          error,
+          _activityLog,
+          prefix: 'Removal failed',
+          noun: 'A removal',
+        );
   }
 
   // -------------------------------------------------------------------------
@@ -434,13 +433,17 @@ final class ContextRuleFlow with MultiSignerRegistrar {
             selectedSigners: selectedSigners,
           ),
         );
-      } on WebAuthnCancelled {
+      } on WebAuthnCancelled catch (e) {
+        final named = _namedPasskeyFailure(e);
+        if (named != null) return ContextRuleResult(success: false, error: named);
         _activityLog.info('Passkey authentication cancelled');
         return const ContextRuleResult(
           success: false,
           error: 'Passkey authentication cancelled',
         );
       } catch (e) {
+        final named = _namedPasskeyFailure(e);
+        if (named != null) return ContextRuleResult(success: false, error: named);
         final classified = classifyError(
           e,
           context: 'Failed to create context rule',
@@ -687,12 +690,13 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   ///
   /// Delegates to [classifyActionError] with the `'Transaction failed'` verb.
   String classifyAddRuleError(Object error) {
-    return classifyActionError(
-      error,
-      _activityLog,
-      prefix: 'Transaction failed',
-      noun: 'A submission',
-    );
+    return _namedPasskeyFailure(error) ??
+        classifyActionError(
+          error,
+          _activityLog,
+          prefix: 'Transaction failed',
+          noun: 'A submission',
+        );
   }
 
   // -------------------------------------------------------------------------
@@ -1108,12 +1112,13 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   ///
   /// Delegates to [classifyActionError] with the `'Edit failed'` verb.
   String classifyEditError(Object error) {
-    return classifyActionError(
-      error,
-      _activityLog,
-      prefix: 'Edit failed',
-      noun: 'An edit submission',
-    );
+    return _namedPasskeyFailure(error) ??
+        classifyActionError(
+          error,
+          _activityLog,
+          prefix: 'Edit failed',
+          noun: 'An edit submission',
+        );
   }
 
   // -------------------------------------------------------------------------
@@ -1140,6 +1145,27 @@ final class ContextRuleFlow with MultiSignerRegistrar {
       bytes[i] = _secureRandom.nextInt(256);
     }
     return bytes;
+  }
+
+  /// Returns a message that names the passkey whose authentication failed
+  /// for [error], and logs it; null when [error] is not a WebAuthn failure or
+  /// the failed request did not name one passkey.
+  String? _namedPasskeyFailure(Object error) {
+    if (error is! WebAuthnException) return null;
+    final provider = _environment?.webauthnProvider;
+    if (provider is! RecordingWebAuthnProvider) return null;
+    final credentialId = provider.takeFailedCredentialId();
+    if (credentialId == null) return null;
+    final label = truncateCredentialId(
+      base64Url.encode(credentialId).replaceAll('=', ''),
+    );
+    final message = 'Passkey $label did not sign: ${error.message}';
+    if (error is WebAuthnCancelled) {
+      _activityLog.info(message);
+    } else {
+      _activityLog.error(message);
+    }
+    return message;
   }
 
   List<SignerInfo> _extractSigners(

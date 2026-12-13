@@ -35,6 +35,7 @@ import 'context_rule_builder_types.dart'
         ContextRuleResult,
         FlowPolicyEntry,
         OZContextRuleType,
+        OZSelectedSigner,
         OZSmartAccountSigner,
         OZSpendingLimitPolicyParams,
         OZTransactionOperations,
@@ -149,6 +150,10 @@ final class DelegateToAgentFlow {
   final ContextRuleFlow _contextRuleFlow;
   final ActivityLogNotifier _activityLog;
 
+  /// The rule flow that loads the account's signers and registers the
+  /// signing material of a multi-signer delegation.
+  ContextRuleFlow get contextRuleFlow => _contextRuleFlow;
+
   bool _isSubmitting = false;
 
   // -------------------------------------------------------------------------
@@ -247,8 +252,8 @@ final class DelegateToAgentFlow {
   ///   the rule expires; resolved to an absolute ledger via the current
   ///   ledger. A value `<= 0` produces no expiry.
   ///
-  /// Submitted via the connected passkey (single-signer path —
-  /// `selectedSigners` empty). Returns a [DelegationResult]; on failure
+  /// [selectedSigners] authorize the new rule; empty submits through the
+  /// connected passkey. Returns a [DelegationResult]; on failure
   /// [DelegationResult.error] is sanitised and safe to display verbatim.
   Future<DelegationResult> delegateToAgent({
     required String agentPublicKey,
@@ -258,6 +263,7 @@ final class DelegateToAgentFlow {
     required int validUntilOffsetLedgers,
     required int tokenDecimals,
     String ruleName = defaultDelegationRuleName,
+    List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
   }) async {
     if (_isSubmitting) {
       throw StateError('A delegation is already in progress.');
@@ -346,6 +352,7 @@ final class DelegateToAgentFlow {
         validUntil: validUntil,
         signers: <OZSmartAccountSigner>[agentSigner],
         policies: policies,
+        selectedSigners: selectedSigners,
       );
 
       if (!result.success) {

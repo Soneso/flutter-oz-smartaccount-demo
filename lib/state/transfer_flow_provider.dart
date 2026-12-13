@@ -8,6 +8,8 @@ library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../flows/context_rule_flow_adapters.dart'
+    show ContextRuleBuilderEnvironmentAdapter;
 import '../flows/main_screen_flow.dart';
 import '../flows/transfer_flow.dart';
 import 'activity_log_state.dart';
@@ -49,5 +51,6 @@ TransferFlow? buildTransferFlow({
     multiSignerManager: MultiSignerManagerAdapter(kit.multiSignerManager),
     contextRuleManager: ContextRuleManagerAdapter(kit.contextRuleManager),
     mainScreenFlow: mainScreenFlow,
+    latestLedger: ContextRuleBuilderEnvironmentAdapter(kit).getCurrentLedger,
   );
 }

@@ -9,6 +9,8 @@
 /// - Result card: New Approve resets the form.
 library;
 
+import 'dart:async' show Completer;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,7 +26,8 @@ import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart'
 
 import '../flows/approve_test_support.dart';
 import '../flows/context_rule_test_support.dart' show MockBuilderEnvironment;
-import '../flows/transfer_test_support.dart' show TransferFixtures;
+import '../flows/transfer_test_support.dart'
+    show MockContextRuleManager, TransferFixtures;
 
 /// Notifier subclass that synchronously emits a connected state in [build]
 /// so the [ApproveScreen] post-frame callback observes the connection on
@@ -431,5 +434,114 @@ void main() {
       expect(screen.approveFlow, isNull);
       expect(screen.transferFlow, isNull);
     });
+  });
+
+  group('ApproveScreen: rule without policies', () {
+    Future<ApproveFlowTestDeps> submit(
+      WidgetTester tester,
+      MockContextRuleManager manager,
+    ) async {
+      final approveDeps = ApproveFixtures.makeFlowWithDeps();
+      final transferDeps = TransferFixtures.makeFlowWithDeps(
+        contextRuleManager: manager,
+      );
+      await tester.pumpWidget(
+        _wrap(
+          approveFlow: approveDeps.flow,
+          transferFlow: transferDeps.flow,
+          demoTokenContractId: ApproveFixtures.defaultTokenContract,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.enterText(
+        find.byType(TextField).first,
+        ApproveFixtures.defaultSpender,
+      );
+      await tester.enterText(find.byType(TextField).at(1), '10.0');
+      await tester.pump();
+      await tester.tap(find.byType(LoadingButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      return approveDeps;
+    }
+
+    TextField amountField(WidgetTester tester) =>
+        tester.widget<TextField>(find.byType(TextField).at(1));
+
+    void expectSecondPasskeyRequired(WidgetTester tester) {
+      expect(find.text('Approve (1 selected)'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Approve (1 selected)'),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(
+        find.textContaining('Rule "Default" has no policies'),
+        findsOneWidget,
+      );
+    }
+
+    testWidgets(
+      'the picker lists the second passkey of rule 0 and keeps Approve '
+      'disabled',
+      (tester) async {
+        await submit(
+          tester,
+          MockContextRuleManager()
+            ..rules = [TransferFixtures.defaultRuleWithTwoPasskeys()],
+        );
+
+        expectSecondPasskeyRequired(tester);
+      },
+    );
+
+    testWidgets('a pending signer load holds the approval until it answers', (
+      tester,
+    ) async {
+      final manager = MockContextRuleManager()
+        ..rules = [TransferFixtures.defaultRuleWithTwoPasskeys()]
+        ..gate = Completer<void>();
+
+      final approveDeps = await submit(tester, manager);
+
+      expect(find.text('Select Signers'), findsNothing);
+      expect(approveDeps.contractCall.callCount, 0);
+      expect(amountField(tester).enabled, isFalse);
+      await tester.tap(find.byType(LoadingButton));
+      await tester.pump();
+      expect(manager.callCount, 1);
+
+      manager.gate!.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expectSecondPasskeyRequired(tester);
+      expect(approveDeps.contractCall.callCount, 0);
+    });
+
+    testWidgets(
+      'a failed signer load shows the error and submits nothing',
+      (tester) async {
+        final approveDeps = await submit(
+          tester,
+          MockContextRuleManager()
+            ..rules = [TransferFixtures.defaultRuleWithTwoPasskeys()]
+            ..error = Exception('rules unavailable'),
+        );
+
+        expect(
+          find.textContaining('Failed to load available signers'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Tap Approve to try again.'), findsOneWidget);
+        expect(find.text('Select Signers'), findsNothing);
+        expect(approveDeps.contractCall.callCount, 0);
+        expect(amountField(tester).enabled, isTrue);
+      },
+    );
   });
 }

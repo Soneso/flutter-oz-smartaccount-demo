@@ -17,12 +17,17 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/config/demo_config.dart' show PolicyInfo;
+import 'package:smart_account_demo/flows/context_rule_builder_types.dart'
+    show ContextRuleResult;
 import 'package:smart_account_demo/flows/context_rule_flow.dart';
 import 'package:smart_account_demo/flows/signer_info.dart' show SignerKind;
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
 import 'package:smart_account_demo/util/error_utils.dart'
     show ContextRuleSelectionException, DemoError, DemoErrorCategory;
+import 'package:smart_account_demo/util/format_utils.dart'
+    show truncateCredentialId;
+import 'package:smart_account_demo/util/recording_webauthn_provider.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import 'context_rule_test_support.dart';
@@ -233,6 +238,99 @@ void main() {
       expect(result.signers, isEmpty);
     });
 
+    test(
+      'requires every signer of the only rule for the account when it has no '
+      'policies, and reports which of its passkeys this device stored',
+      () async {
+        final env = MockBuilderEnvironment();
+        final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
+        final stored = _passkey(env, seed: 0x10);
+        final second = _passkey(env, seed: 0x30);
+        final delegated = OZDelegatedSigner(fixtureDelegatedAddress1);
+        final storage = OZInMemoryStorageAdapter();
+        await storage.save(
+          OZStoredCredential(
+            credentialId: _credentialId(stored),
+            publicKey: ContextRuleFixtures.makeWebAuthnPublicKey(seed: 0x10),
+          ),
+        );
+        deps.demoState.storage = storage;
+        deps.manager.rules = [
+          makeRule(
+            id: 0,
+            name: 'Default',
+            signers: [stored, second, delegated],
+          ),
+          makeCallContractRule(id: 1, contractAddress: _tokenContract),
+        ];
+
+        final result = await deps.flow.loadAvailableSigners();
+
+        final requirement = result.requirement!;
+        expect(requirement.ruleName, 'Default');
+        expect(
+          requirement.signers.map((s) => s.rawSigner?.uniqueKey),
+          [stored.uniqueKey, second.uniqueKey, delegated.uniqueKey],
+        );
+        expect(result.storedCredentialIds, {_credentialId(stored)});
+      },
+    );
+
+    test('has no requirement when the only rule for the account has policies',
+        () async {
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        environment: MockBuilderEnvironment(),
+      );
+      deps.manager.rules = [makeRule(id: 0, policies: [_tokenContract])];
+
+      final result = await deps.flow.loadAvailableSigners();
+
+      expect(result.requirement, isNull);
+    });
+
+    test('has no requirement when two rules match the account', () async {
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        environment: MockBuilderEnvironment(),
+      );
+      deps.manager.rules = [makeRule(id: 0), makeCallContractRule(id: 1)];
+
+      final result = await deps.flow.loadAvailableSigners();
+
+      expect(result.requirement, isNull);
+    });
+
+    test('a rule that expired before the latest ledger does not match',
+        () async {
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        environment: MockBuilderEnvironment(currentLedger: 60000),
+      );
+      deps.manager.rules = [
+        makeRule(id: 0, name: 'Default'),
+        makeRule(id: 2, name: 'Expired', validUntil: 59999),
+      ];
+
+      final result = await deps.flow.loadAvailableSigners();
+
+      expect(result.requirement?.ruleName, 'Default');
+    });
+
+    test('a failed ledger lookup fails the load', () async {
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        environment: MockBuilderEnvironment(
+          getLedgerError: MockNetworkError(),
+        ),
+      );
+      deps.manager.rules = [
+        makeRule(id: 0, name: 'Default'),
+        makeRule(id: 2, name: 'Expired', validUntil: 59999),
+      ];
+
+      final result = await deps.flow.loadAvailableSigners();
+
+      expect(result.isSuccess, isFalse);
+      expect(result.requirement, isNull);
+    });
+
     test('returns failure result on manager error', () async {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
       deps.manager.listError = MockNetworkError();
@@ -243,6 +341,108 @@ void main() {
       expect(result.signers, isEmpty);
       expect(result.error, isNotNull);
       expect(result.error!.message, isNotEmpty);
+    });
+  });
+
+  group('ContextRuleFlow: a selected passkey that does not sign', () {
+    final failedLabel = truncateCredentialId(
+      _credentialId(_passkey(MockBuilderEnvironment(), seed: 0x30)),
+    );
+
+    Future<ContextRuleResult> addRuleFailingWith(Object error) async {
+      final env = MockBuilderEnvironment();
+      final passkey = _passkey(env, seed: 0x30);
+      env.webauthnProvider = await _recorderAfterFailedAuthentication(passkey);
+      final mgr = MockContextRuleFlowManager()..addError = error;
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        manager: mgr,
+        environment: env,
+      );
+      return deps.flow.addContextRule(
+        contextType: const OZContextRuleTypeDefault(),
+        name: 'New rule',
+        signers: [OZDelegatedSigner(fixtureDelegatedAddress1)],
+        policies: const [],
+      );
+    }
+
+    test('creating a rule names the passkey whose prompt was cancelled',
+        () async {
+      final result = await addRuleFailingWith(makeCancelledError());
+
+      expect(result.success, isFalse);
+      expect(
+        result.error,
+        'Passkey $failedLabel did not sign: User cancelled the passkey '
+        'ceremony.',
+      );
+    });
+
+    test('creating a rule names the passkey whose authentication failed',
+        () async {
+      final result = await addRuleFailingWith(
+        const WebAuthnAuthenticationFailed('Authenticator not available'),
+      );
+
+      expect(
+        result.error,
+        'Passkey $failedLabel did not sign: Authenticator not available',
+      );
+    });
+
+    test('the removal error names the passkey whose authentication failed',
+        () async {
+      final env = MockBuilderEnvironment();
+      final passkey = _passkey(env, seed: 0x30);
+      env.webauthnProvider = await _recorderAfterFailedAuthentication(passkey);
+      final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
+
+      expect(
+        deps.flow.classifyRemovalError(makeCancelledError()),
+        'Passkey ${truncateCredentialId(_credentialId(passkey))} did not '
+        'sign: User cancelled the passkey ceremony.',
+      );
+      // The recorded failure belongs to that one error.
+      expect(
+        deps.flow.classifyRemovalError(makeCancelledError()),
+        'Passkey authentication cancelled',
+      );
+    });
+
+    test('the edit failure names the passkey whose authentication failed',
+        () async {
+      final env = MockBuilderEnvironment();
+      final passkey = _passkey(env, seed: 0x30);
+      env.webauthnProvider = await _recorderAfterFailedAuthentication(passkey);
+      final mgr = MockContextRuleFlowManager()
+        ..editErrors['updateName'] = makeCancelledError();
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        manager: mgr,
+        environment: env,
+      );
+
+      final result = await deps.flow.submitContextRuleEdits(
+        diff: const ContextRuleEditDiff(
+          ruleId: 0,
+          nameChanged: true,
+          newName: 'Renamed',
+          newSigners: <EditSignerEntry>[],
+          removedSigners: <EditSignerEntry>[],
+          newPolicies: <EditPolicyEntry>[],
+          removedPolicies: <EditPolicyEntry>[],
+          modifiedPolicies: <EditPolicyEntry>[],
+          expiryChanged: false,
+          newExpiry: null,
+        ),
+        selectedSigners: const <OZSelectedSigner>[],
+        onProgress: (_) {},
+      );
+
+      expect(
+        result.error,
+        'Passkey ${truncateCredentialId(_credentialId(passkey))} did not '
+        'sign: User cancelled the passkey ceremony.',
+      );
     });
   });
 
@@ -1494,4 +1694,54 @@ final class _SequentialMockManager implements ContextRuleFlowManagerType {
     }
     return addPolicyResults[i];
   }
+}
+
+/// A token contract address distinct from [fixtureContractId].
+const String _tokenContract =
+    'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+
+OZExternalSigner _passkey(MockBuilderEnvironment env, {required int seed}) =>
+    OZExternalSigner.webAuthn(
+      verifierAddress: env.webauthnVerifierAddress,
+      publicKey: ContextRuleFixtures.makeWebAuthnPublicKey(seed: seed),
+      credentialId: ContextRuleFixtures.makeCredentialIdBytes(seed: seed),
+    );
+
+String _credentialId(OZExternalSigner signer) =>
+    OZSmartAccountBuilders.getCredentialIdStringFromSigner(signer)!;
+
+/// Returns a [RecordingWebAuthnProvider] whose last authentication, for
+/// [passkey], was cancelled.
+Future<RecordingWebAuthnProvider> _recorderAfterFailedAuthentication(
+  OZExternalSigner passkey,
+) async {
+  final recorder = RecordingWebAuthnProvider(_CancellingWebAuthnProvider());
+  await expectLater(
+    recorder.authenticate(
+      challenge: Uint8List(32),
+      allowCredentials: [
+        WebAuthnAllowCredential(
+          id: OZSmartAccountBuilders.getCredentialIdFromSigner(passkey)!,
+        ),
+      ],
+    ),
+    throwsA(isA<WebAuthnCancelled>()),
+  );
+  return recorder;
+}
+
+/// [WebAuthnProvider] whose every ceremony is cancelled.
+final class _CancellingWebAuthnProvider extends WebAuthnProvider {
+  @override
+  Future<WebAuthnRegistrationResult> register({
+    required Uint8List challenge,
+    required Uint8List userId,
+    required String userName,
+  }) async => throw makeCancelledError();
+
+  @override
+  Future<WebAuthnAuthenticationResult> authenticate({
+    required Uint8List challenge,
+    List<WebAuthnAllowCredential>? allowCredentials,
+  }) async => throw makeCancelledError();
 }

@@ -4,6 +4,7 @@
 /// successful submission with hash, error display.
 library;
 
+import 'dart:async' show Completer;
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -15,6 +16,9 @@ import 'package:smart_account_demo/screens/context_rule_builder_screen.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/context_rule_flow_provider.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
+import 'package:smart_account_demo/util/format_utils.dart'
+    show truncateCredentialId;
+import 'package:smart_account_demo/widgets/loading_button.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import '../flows/context_rule_test_support.dart';
@@ -554,8 +558,6 @@ void main() {
         final flow = _makeFlow(manager: mgr);
         await tester.pumpWidget(_wrap(flow));
         await tester.pump();
-        // Allow the post-frame `_loadCreateAvailableSigners` callback to
-        // resolve so the submit path sees the seeded signers.
         await tester.pumpAndSettle();
 
         await tester.enterText(
@@ -933,6 +935,123 @@ void main() {
         );
         expect(thresholdField.controller?.text, '2');
         expect(find.text('Current on-chain value: 2'), findsOneWidget);
+      },
+    );
+  });
+
+  group('ContextRuleBuilderScreen: signers load at submission', () {
+    const verifier = 'CB26VN37RCVNTHJZDEPK6IRO2MMTS3Z2IEO5JD5BINY2OOJ5KKJG7NKY';
+    OZExternalSigner passkey(String credential) => OZExternalSigner(
+      verifier,
+      Uint8List.fromList(<int>[
+        ...List<int>.generate(65, (i) => i + 1),
+        ...utf8.encode(credential),
+      ]),
+    );
+    OZParsedContextRule ruleZero(List<OZSmartAccountSigner> signers) =>
+        OZParsedContextRule(
+          id: 0,
+          contextType: const OZContextRuleTypeDefault(),
+          name: 'Default',
+          signers: signers,
+          signerIds: [for (var i = 0; i < signers.length; i++) i],
+          policies: const <String>[],
+          policyIds: const [],
+        );
+
+    Future<MockContextRuleFlowManager> openEdit(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      final mgr = MockContextRuleFlowManager()
+        ..rules = [ruleZero([passkey('cred-a'), passkey('cred-b')])];
+      await tester.pumpWidget(_wrap(_makeFlow(manager: mgr), editRuleId: 0));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Rule Name'),
+        'Renamed',
+      );
+      await tester.pumpAndSettle();
+      return mgr;
+    }
+
+    TextField nameField(WidgetTester tester) =>
+        tester.widget<TextField>(find.widgetWithText(TextField, 'Rule Name'));
+
+    Future<void> apply(WidgetTester tester) async {
+      await tester.ensureVisible(find.text('Apply Changes'));
+      await tester.tap(find.text('Apply Changes'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+
+    testWidgets('a pending signer load holds the edit until it answers', (
+      tester,
+    ) async {
+      final mgr = await openEdit(tester);
+      mgr.listGate = Completer<void>();
+
+      await apply(tester);
+
+      expect(find.text('Select Signers'), findsNothing);
+      expect(mgr.editCalls, isEmpty);
+      expect(nameField(tester).enabled, isFalse);
+      final loads = mgr.listCallCount;
+      // The button keeps its label property while it shows the loading text.
+      final submitButton = find.byWidgetPredicate(
+        (w) => w is LoadingButton && w.label == 'Apply Changes',
+      );
+      expect(submitButton, findsOneWidget);
+      await tester.tap(submitButton);
+      await tester.pump();
+      expect(mgr.listCallCount, loads);
+
+      mgr.listGate!.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      expect(find.text('Select Signers'), findsOneWidget);
+      expect(mgr.editCalls, isEmpty);
+    });
+
+    testWidgets('a failed signer load shows the error and applies nothing', (
+      tester,
+    ) async {
+      final mgr = await openEdit(tester);
+      mgr.listError = Exception('rules unavailable');
+
+      await apply(tester);
+
+      expect(
+        find.textContaining('Failed to load available signers'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Submit again to retry.'), findsOneWidget);
+      expect(find.text('Select Signers'), findsNothing);
+      expect(mgr.editCalls, isEmpty);
+      expect(nameField(tester).enabled, isTrue);
+    });
+
+    testWidgets(
+      'a signer that a partly applied edit added to rule 0 is required on '
+      'the next submission',
+      (tester) async {
+        final mgr = await openEdit(tester);
+        final added = passkey('cred-c');
+        mgr.rules = [
+          ruleZero([passkey('cred-a'), passkey('cred-b'), added]),
+        ];
+
+        await apply(tester);
+
+        final label = truncateCredentialId(
+          OZSmartAccountBuilders.getCredentialIdStringFromSigner(added)!,
+        );
+        expect(find.text('Passkey $label'), findsOneWidget);
+        expect(mgr.editCalls, isEmpty);
       },
     );
   });

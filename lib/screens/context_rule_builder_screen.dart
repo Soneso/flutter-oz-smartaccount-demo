@@ -200,12 +200,6 @@ class _ContextRuleBuilderScreenState
   List<OZExternalSigner> _availableExistingPasskeys =
       const <OZExternalSigner>[];
 
-  /// Existing on-chain signers across all rules. The `add_context_rule`
-  /// op is authorised by these (not by the staged new signers, which do
-  /// not yet exist on-chain).
-  List<SignerInfo> _createAvailableSigners = const <SignerInfo>[];
-  bool _createSignersLoaded = false;
-
   bool _isLoadingRule = false;
   String? _loadError;
   String _editProgressMessage = '';
@@ -244,28 +238,13 @@ class _ContextRuleBuilderScreenState
           ),
         );
         unawaited(_loadEditRule());
-        unawaited(_loadCreateAvailableSigners());
       });
     } else if (!_isEditMode && _flow != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        unawaited(_loadCreateAvailableSigners());
         unawaited(_resolveSpendingLimitDecimals());
       });
     }
-  }
-
-  Future<void> _loadCreateAvailableSigners() async {
-    final flow = _flow;
-    if (flow == null) return;
-    final result = await flow.loadAvailableSigners();
-    if (!mounted) return;
-    setState(() {
-      _createSignersLoaded = true;
-      if (result.isSuccess) {
-        _createAvailableSigners = result.signers;
-      }
-    });
   }
 
   @override
@@ -861,22 +840,44 @@ class _ContextRuleBuilderScreenState
       _editResult = null;
     });
 
+    final ContextRuleEditDiff? diff;
     if (_isEditMode) {
-      final diff = _computeEditDiff();
+      diff = _computeEditDiff();
       if (diff == null || diff.isEmpty) {
         setState(() => _formError = 'No changes to apply');
         return;
       }
-      // A context-rule edit is an admin operation authorized by the wallet's
-      // signer set (the SDK selects the authorizing context rule), not solely
-      // by the signers of the rule being edited. Gate on the same all-rules
-      // signer list create mode uses; the edit picker already offers that
-      // list. Count is the only criterion.
-      final needsMultiSigner =
-          _createSignersLoaded && _createAvailableSigners.length > 1;
+    } else {
+      diff = null;
+    }
 
+    // The existing on-chain signers across all rules authorize the change
+    // (not the staged new signers, which do not exist on-chain yet). They
+    // and the requirement come from the rules as they are now, so a signer
+    // added by an earlier, partly applied edit is included.
+    setState(() => _isSubmitting = true);
+    final signers = await flow.loadAvailableSigners();
+    if (!mounted) return;
+    setState(() => _isSubmitting = false);
+    if (!signers.isSuccess) {
+      setState(() {
+        _resultError = '${signers.error!.message} Submit again to retry.';
+      });
+      _scrollToTop();
+      return;
+    }
+    // A context-rule change is authorized by the wallet's signer set (the
+    // SDK selects the authorizing context rule), not solely by the signers
+    // of the rule being edited. Count is the only criterion.
+    final needsMultiSigner = signers.signers.length > 1;
+
+    if (diff != null) {
       if (needsMultiSigner) {
-        await _openMultiSignerPickerForEdit(flow: flow, diff: diff);
+        await _openMultiSignerPickerForEdit(
+          flow: flow,
+          diff: diff,
+          signers: signers,
+        );
         return;
       }
       await _submitEditDirect(
@@ -887,14 +888,8 @@ class _ContextRuleBuilderScreenState
       return;
     }
 
-    // While the existing-signers fetch is in flight, take the single-signer
-    // fast path; the SDK rejects the submission with an actionable error
-    // if the picker would actually have been required.
-    final needsMultiSigner =
-        _createSignersLoaded && _createAvailableSigners.length > 1;
-
     if (needsMultiSigner) {
-      await _openMultiSignerPicker(flow: flow);
+      await _openMultiSignerPicker(flow: flow, signers: signers);
       return;
     }
 
@@ -904,11 +899,14 @@ class _ContextRuleBuilderScreenState
     );
   }
 
-  Future<void> _openMultiSignerPicker({required ContextRuleFlow flow}) async {
+  Future<void> _openMultiSignerPicker({
+    required ContextRuleFlow flow,
+    required LoadAvailableSignersResult signers,
+  }) async {
     final credentialId = ref.read(demoStateProvider).credentialId;
     await SignerPickerSheet.show(
       context: context,
-      availableSigners: _createAvailableSigners,
+      availableSigners: signers.signers,
       connectedCredentialId: credentialId,
       validateDelegatedSecret: flow.validateDelegatedSecret,
       validateEd25519Secret: ContextRuleFlow.validateEd25519Secret,
@@ -916,6 +914,8 @@ class _ContextRuleBuilderScreenState
           .read(demoStateProvider.notifier)
           .walletConnectorForUi,
       ed25519SigningEnabled: true,
+      requirement: signers.requirement,
+      storedCredentialIds: signers.storedCredentialIds,
       title: 'Select Signers',
       description:
           'Choose which signers co-authorize creating this context '
@@ -940,12 +940,13 @@ class _ContextRuleBuilderScreenState
   Future<void> _openMultiSignerPickerForEdit({
     required ContextRuleFlow flow,
     required ContextRuleEditDiff diff,
+    required LoadAvailableSignersResult signers,
   }) async {
     final credentialId = ref.read(demoStateProvider).credentialId;
 
     await SignerPickerSheet.show(
       context: context,
-      availableSigners: _createAvailableSigners,
+      availableSigners: signers.signers,
       connectedCredentialId: credentialId,
       validateDelegatedSecret: flow.validateDelegatedSecret,
       validateEd25519Secret: ContextRuleFlow.validateEd25519Secret,
@@ -953,6 +954,8 @@ class _ContextRuleBuilderScreenState
           .read(demoStateProvider.notifier)
           .walletConnectorForUi,
       ed25519SigningEnabled: true,
+      requirement: signers.requirement,
+      storedCredentialIds: signers.storedCredentialIds,
       title: 'Select Signers',
       description:
           'Choose which signers co-authorize editing this context '

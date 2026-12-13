@@ -46,6 +46,7 @@ import '../util/error_utils.dart' show classifyError, withReadableRuleErrors;
 import '../util/format_utils.dart'
     show formatBaseUnitsAsDecimal, truncateAddress;
 import 'approve_flow.dart' show ContractCallType;
+import 'signer_info.dart' show LoadAvailableSignersResult, SignerKind;
 
 // ---------------------------------------------------------------------------
 // Rejection-reason mapping
@@ -226,17 +227,25 @@ final class ApprovalInboxFlow {
     required ActivityLogNotifier activityLog,
     required ContractCallType? Function() resolveContractCall,
     required String? Function() resolveConnectedAccount,
+    required Future<LoadAvailableSignersResult> Function(String target)
+    loadSigners,
     int tokenDecimals = demoTokenDecimals,
   }) : _coordination = coordination,
        _activityLog = activityLog,
        _resolveContractCall = resolveContractCall,
        _resolveConnectedAccount = resolveConnectedAccount,
+       _loadSigners = loadSigners,
        _tokenDecimals = tokenDecimals;
 
   final CoordinationClient _coordination;
   final ActivityLogNotifier _activityLog;
   final ContractCallType? Function() _resolveContractCall;
   final String? Function() _resolveConnectedAccount;
+
+  /// Loads the account's signers and the requirement of the rule that
+  /// authorizes a call to the given target contract.
+  final Future<LoadAvailableSignersResult> Function(String target)
+  _loadSigners;
   final int _tokenDecimals;
 
   /// True while an approve call is executing, guarding against concurrent
@@ -454,6 +463,12 @@ final class ApprovalInboxFlow {
         return ApprovalResult(success: false, error: message);
       }
 
+      final signerError = await _connectedPasskeyOnlyError(request.target);
+      if (signerError != null) {
+        _activityLog.error(signerError);
+        return ApprovalResult(success: false, error: signerError);
+      }
+
       // Re-check the request is still pending immediately before submitting so
       // a stale inbox / cross-device resolution does not trigger a duplicate
       // on-chain transfer. Refuse to submit if it is not pending or the check
@@ -536,6 +551,29 @@ final class ApprovalInboxFlow {
     } finally {
       _isApproving = false;
     }
+  }
+
+  /// Returns why the connected passkey alone cannot authorize a call to
+  /// [target], or null when it can.
+  ///
+  /// The inbox submits with the connected passkey only. When the rule that
+  /// authorizes the call has no policies, every one of its signers must sign,
+  /// so a rule with further signers would be rejected on-chain.
+  Future<String?> _connectedPasskeyOnlyError(String target) async {
+    final signers = await _loadSigners(target);
+    if (!signers.isSuccess) {
+      return '${signers.error!.message} Tap Approve to try again.';
+    }
+    final requirement = signers.requirement;
+    if (requirement == null) return null;
+    final others = requirement.signers
+        .where((s) => !(s.kind == SignerKind.passkey && s.isConnectedCredential))
+        .map((s) => '${s.kindLabel} ${s.displayLabel}')
+        .toList();
+    if (others.isEmpty) return null;
+    return 'Rule "${requirement.ruleName}" has no policies, so this call '
+        'also needs a signature from ${others.join(', ')}. This demo approves '
+        'inbox requests with the connected passkey only.';
   }
 
   /// Re-reports a previously confirmed on-chain approval WITHOUT re-submitting.

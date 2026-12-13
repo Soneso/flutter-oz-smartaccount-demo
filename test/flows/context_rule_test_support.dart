@@ -5,6 +5,7 @@
 /// dependencies.
 library;
 
+import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -35,9 +36,13 @@ final class MockContextRuleFlowManager implements ContextRuleFlowManagerType {
   int? lastRemovedId;
   List<OZSelectedSigner>? lastSelectedSigners;
 
+  /// When set, [listContextRules] waits for it before answering.
+  Completer<void>? listGate;
+
   @override
   Future<List<OZParsedContextRule>> listContextRules() async {
     listCallCount++;
+    await listGate?.future;
     final e = listError;
     if (e != null) throw e;
     return rules;
