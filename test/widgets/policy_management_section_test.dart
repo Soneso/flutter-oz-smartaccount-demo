@@ -5,6 +5,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show SemanticsAction;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/config/demo_config.dart'
     show PolicyInfo, knownPolicies;
@@ -26,6 +27,7 @@ Future<void> _pump(
   String? spendingLimitDecimalsError,
   String? Function(StagedPolicy)? onAddPolicy,
   void Function(StagedPolicy)? onRemovePolicy,
+  bool inListView = false,
 }) async {
   tester.view.physicalSize = const Size(1080, 2400);
   tester.view.devicePixelRatio = 1.0;
@@ -34,23 +36,28 @@ Future<void> _pump(
     tester.view.resetDevicePixelRatio();
   });
 
+  final section = PolicyManagementSection(
+    policies: policies,
+    signers: signers,
+    fieldError: fieldError,
+    isSubmitting: isSubmitting,
+    maxPolicies: maxPolicies,
+    spendingLimitDecimals: spendingLimitDecimals,
+    spendingLimitDecimalsError: spendingLimitDecimalsError,
+    onAddPolicy: onAddPolicy ?? (_) => null,
+    onRemovePolicy: onRemovePolicy ?? (_) {},
+  );
+  // The rule builder screen places the section in a ListView, whose items
+  // merge their descendants into one semantics node each.
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: PolicyManagementSection(
-            policies: policies,
-            signers: signers,
-            fieldError: fieldError,
-            isSubmitting: isSubmitting,
-            maxPolicies: maxPolicies,
-            spendingLimitDecimals: spendingLimitDecimals,
-            spendingLimitDecimalsError: spendingLimitDecimalsError,
-            onAddPolicy: onAddPolicy ?? (_) => null,
-            onRemovePolicy: onRemovePolicy ?? (_) {},
-          ),
-        ),
+        body: inListView
+            ? ListView(padding: const EdgeInsets.all(16), children: [section])
+            : SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: section,
+              ),
       ),
     ),
   );
@@ -437,5 +444,51 @@ void main() {
       expect(find.text('Threshold: 2-of-N'), findsOneWidget);
       expect(find.text('1 policy attached'), findsOneWidget);
     });
+  });
+
+  group('PolicyManagementSection: semantics', () {
+    testWidgets(
+      'Policy Type is its own tappable node and the chosen type exposes its '
+      'fields',
+      (tester) async {
+        final semantics = tester.ensureSemantics();
+        await _pump(
+          tester,
+          policies: const <StagedPolicy>[],
+          signers: [_stagedDelegated()],
+          inListView: true,
+        );
+
+        final policyType = find.semantics.byLabel(RegExp(r'^Policy Type'));
+        expect(policyType, findsOne);
+        expect(
+          policyType.evaluate().single.getSemanticsData().label,
+          isNot(contains('Attach policies')),
+        );
+        tester.semantics.tap(policyType);
+        await tester.pumpAndSettle();
+        tester.semantics.tap(
+          find.semantics.byLabel(RegExp(r'^Threshold \(M-of-N\)\.')).last,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.semantics.byLabel(RegExp(r'^Policy Type')),
+          findsOne,
+        );
+        final field = find.semantics
+            .byLabel('Threshold (required signers)')
+            .evaluate()
+            .single
+            .getSemanticsData();
+        expect(field.flagsCollection.isTextField, isTrue);
+        expect(field.hasAction(SemanticsAction.tap), isTrue);
+        expect(
+          find.semantics.byLabel('Add Threshold Policy'),
+          findsOne,
+        );
+        semantics.dispose();
+      },
+    );
   });
 }

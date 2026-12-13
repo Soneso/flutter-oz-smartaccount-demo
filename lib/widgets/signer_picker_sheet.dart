@@ -1184,38 +1184,43 @@ class _DelegatedSignerRowState extends State<_DelegatedSignerRow> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Title row: checkbox + label + status badge.
-                Row(
-                  children: [
-                    Checkbox(
-                      value: isSelected,
-                      onChanged: isAuthorized
-                          ? (v) {
-                              setState(() {
-                                _selected = v ?? false;
-                              });
-                              _emitChanged();
-                            }
-                          : null,
-                    ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.signer.displayLabel,
-                            style: textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: colorScheme.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          _buildSubtitle(status, colorScheme, textTheme),
-                        ],
+                // Title row: checkbox + label + status badge. Its own
+                // semantics node keeps the row controls below outside the
+                // checkbox, which is disabled until the signer is authorized.
+                Semantics(
+                  container: true,
+                  child: Row(
+                    children: [
+                      Checkbox(
+                        value: isSelected,
+                        onChanged: isAuthorized
+                            ? (v) {
+                                setState(() {
+                                  _selected = v ?? false;
+                                });
+                                _emitChanged();
+                              }
+                            : null,
                       ),
-                    ),
-                    _buildStatusBadge(status),
-                  ],
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              widget.signer.displayLabel,
+                              style: textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: colorScheme.onSurface,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            _buildSubtitle(status, colorScheme, textTheme),
+                          ],
+                        ),
+                      ),
+                      _buildStatusBadge(status),
+                    ],
+                  ),
                 ),
 
                 // State-specific controls.
@@ -1629,38 +1634,43 @@ class _Ed25519SignerRowState extends State<_Ed25519SignerRow> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Title row: checkbox + label + status badge.
-                Row(
-                  children: [
-                    Checkbox(
-                      value: isSelected,
-                      onChanged: isVerified
-                          ? (v) {
-                              setState(() {
-                                _selected = v ?? false;
-                              });
-                              widget.onChanged(_selected, null);
-                            }
-                          : null,
-                    ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.signer.displayLabel,
-                            style: textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: colorScheme.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          _buildSubtitle(status, colorScheme, textTheme),
-                        ],
+                // Title row: checkbox + label + status badge. Its own
+                // semantics node keeps the row controls below outside the
+                // checkbox, which is disabled until the signer is authorized.
+                Semantics(
+                  container: true,
+                  child: Row(
+                    children: [
+                      Checkbox(
+                        value: isSelected,
+                        onChanged: isVerified
+                            ? (v) {
+                                setState(() {
+                                  _selected = v ?? false;
+                                });
+                                widget.onChanged(_selected, null);
+                              }
+                            : null,
                       ),
-                    ),
-                    _buildStatusBadge(status, colorScheme),
-                  ],
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              widget.signer.displayLabel,
+                              style: textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: colorScheme.onSurface,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            _buildSubtitle(status, colorScheme, textTheme),
+                          ],
+                        ),
+                      ),
+                      _buildStatusBadge(status, colorScheme),
+                    ],
+                  ),
                 ),
 
                 // State-specific controls.

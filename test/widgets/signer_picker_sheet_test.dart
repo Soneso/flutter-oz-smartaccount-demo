@@ -16,8 +16,10 @@
 library;
 
 import 'dart:typed_data';
+import 'dart:ui' show Tristate;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/flows/transfer_flow.dart';
@@ -1168,5 +1170,75 @@ void main() {
         );
       },
     );
+  });
+
+  group('SignerPickerSheet: Enter Key semantics', () {
+    // Assistive technology treats every node under a disabled node as
+    // disabled, so Enter Key must be enabled and outside the row's disabled
+    // checkbox.
+    final ed25519WithKey = SignerInfo(
+      displayLabel: 'Agent',
+      address: _ed25519VerifierAddress,
+      kind: SignerKind.ed25519,
+      isConnectedCredential: false,
+      rawSigner: OZExternalSigner(
+        _ed25519VerifierAddress,
+        Uint8List.fromList(List<int>.filled(32, 1)),
+      ),
+    );
+    for (final signer in [_delegatedSigner, ed25519WithKey]) {
+      testWidgets(
+        '${signer.kind.name} row: Enter Key is an enabled, tappable button '
+        'outside the disabled checkbox',
+        (tester) async {
+          _useLargeSurface(tester);
+          final semantics = tester.ensureSemantics();
+          await tester.pumpWidget(
+            _wrap(
+              SignerPickerSheet(
+                availableSigners: [signer],
+                connectedCredentialId: null,
+                onConfirm: (signers, keypairs, ed25519Secrets) {},
+                onCancel: () {},
+                validateDelegatedSecret: _noOpValidator,
+                validateEd25519Secret: _noOpEd25519Validator,
+                ed25519SigningEnabled: true,
+              ),
+            ),
+          );
+
+          final node = tester.getSemantics(find.text('Enter Key'));
+          expect(
+            node,
+            matchesSemantics(
+              label: 'Enter Key',
+              isButton: true,
+              hasEnabledState: true,
+              isEnabled: true,
+              isFocusable: true,
+              hasTapAction: true,
+              hasFocusAction: true,
+            ),
+          );
+          expect(
+            tester
+                .getSemantics(find.byType(Checkbox))
+                .getSemanticsData()
+                .flagsCollection
+                .isEnabled,
+            Tristate.isFalse,
+            reason: 'the checkbox stays disabled until a key is verified',
+          );
+          for (var a = node.parent; a != null; a = a.parent) {
+            expect(
+              a.getSemanticsData().flagsCollection.isEnabled,
+              isNot(Tristate.isFalse),
+              reason: 'ancestor "${a.label}"',
+            );
+          }
+          semantics.dispose();
+        },
+      );
+    }
   });
 }

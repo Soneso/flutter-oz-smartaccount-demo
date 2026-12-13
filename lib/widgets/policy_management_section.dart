@@ -161,75 +161,82 @@ class _PolicyManagementSectionState extends State<PolicyManagementSection> {
               growable: false,
             );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _PoliciesHeaderCard(
-          colorScheme: colorScheme,
-          textTheme: textTheme,
-          maxPolicies: widget.maxPolicies,
-          fieldError: widget.fieldError,
-          isEditMode: _isEditMode,
-        ),
-        const SizedBox(height: 12),
-        if (_isEditMode)
-          _EditPoliciesList(
-            entries: editEntries!,
+    // Explicit child nodes keep the policy type dropdown and the policy
+    // forms reachable on their own: the rule builder hosts this section in a
+    // ListView item, which otherwise merges everything into one node.
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _PoliciesHeaderCard(
             colorScheme: colorScheme,
             textTheme: textTheme,
-            isSubmitting: widget.isSubmitting,
-            spendingLimitDecimals: widget.spendingLimitDecimals,
-            onRemove: (entry) {
-              widget.onRemovePolicy(_adaptEditEntry(entry));
-              _announcePolicyRemoved();
-            },
-            onEntryUpdated: widget.onEditEntryUpdated ?? (_) {},
-          )
-        else
-          _PoliciesList(
-            policies: widget.policies,
-            colorScheme: colorScheme,
-            textTheme: textTheme,
-            isSubmitting: widget.isSubmitting,
-            onRemove: (policy) {
-              widget.onRemovePolicy(policy);
-              _announcePolicyRemoved();
-            },
+            maxPolicies: widget.maxPolicies,
+            fieldError: widget.fieldError,
+            isEditMode: _isEditMode,
           ),
-        if (_isEditMode
-            ? editEntries!.isNotEmpty
-            : widget.policies.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Text(
-            key: _captionKey,
-            _policyCount(_isEditMode
-                ? editEntries!.length
-                : widget.policies.length),
-            style: textTheme.bodySmall?.copyWith(
-              color: colorScheme.onSurfaceVariant,
+          const SizedBox(height: 12),
+          if (_isEditMode)
+            _EditPoliciesList(
+              entries: editEntries!,
+              colorScheme: colorScheme,
+              textTheme: textTheme,
+              isSubmitting: widget.isSubmitting,
+              spendingLimitDecimals: widget.spendingLimitDecimals,
+              onRemove: (entry) {
+                widget.onRemovePolicy(_adaptEditEntry(entry));
+                _announcePolicyRemoved();
+              },
+              onEntryUpdated: widget.onEditEntryUpdated ?? (_) {},
+            )
+          else
+            _PoliciesList(
+              policies: widget.policies,
+              colorScheme: colorScheme,
+              textTheme: textTheme,
+              isSubmitting: widget.isSubmitting,
+              onRemove: (policy) {
+                widget.onRemovePolicy(policy);
+                _announcePolicyRemoved();
+              },
             ),
-          ),
+          if (_isEditMode
+              ? editEntries!.isNotEmpty
+              : widget.policies.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              key: _captionKey,
+              _policyCount(_isEditMode
+                  ? editEntries!.length
+                  : widget.policies.length),
+              style: textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          if (!atCap)
+            _AddPolicyCard(
+              colorScheme: colorScheme,
+              textTheme: textTheme,
+              available: available,
+              selectedType: _selectedType,
+              isSubmitting: widget.isSubmitting,
+              onTypeChanged: (info) {
+                setState(() {
+                  _selectedType = info;
+                });
+                // Switching policy type swaps to a new form widget — keyed
+                // by the policy-type constant — so the previous form is
+                // disposed along with its controllers and inline errors.
+                // No explicit field-reset is required.
+              },
+              body: _buildTypeBody(colorScheme, textTheme),
+            ),
         ],
-        const SizedBox(height: 12),
-        if (!atCap)
-          _AddPolicyCard(
-            colorScheme: colorScheme,
-            textTheme: textTheme,
-            available: available,
-            selectedType: _selectedType,
-            isSubmitting: widget.isSubmitting,
-            onTypeChanged: (info) {
-              setState(() {
-                _selectedType = info;
-              });
-              // Switching policy type swaps to a new form widget — keyed
-              // by the policy-type constant — so the previous form is
-              // disposed along with its controllers and inline errors.
-              // No explicit field-reset is required.
-            },
-            body: _buildTypeBody(colorScheme, textTheme),
-          ),
-      ],
+      ),
     );
   }
 
