@@ -1040,6 +1040,89 @@ void main() {
   });
 
   group('SignerPickerSheet — cancellation and dismiss', () {
+    /// Opens the sheet through [SignerPickerSheet.show] from a screen that
+    /// stays underneath, and records how the call ended.
+    Future<({bool Function() completed, int Function() confirms})> openSheet(
+      WidgetTester tester,
+    ) async {
+      _useLargeSurface(tester);
+      var completed = false;
+      var confirms = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () async {
+                  await SignerPickerSheet.show(
+                    context: context,
+                    availableSigners: const [_passkeySigner],
+                    connectedCredentialId: _activeCredentialId,
+                    validateDelegatedSecret: _noOpValidator,
+                    validateEd25519Secret: _noOpEd25519Validator,
+                    onConfirm: (s, d, e) => confirms++,
+                  );
+                  completed = true;
+                },
+                child: const Text('Open picker'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open picker'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SignerPickerSheet), findsOneWidget);
+      return (completed: () => completed, confirms: () => confirms);
+    }
+
+    final dismissals = <String, Future<void> Function(WidgetTester)>{
+      'the Cancel button': (tester) => tester.tap(find.text('Cancel')),
+      'the close icon': (tester) => tester.tap(find.byIcon(Icons.close)),
+      'a tap on the scrim': (tester) => tester.tapAt(const Offset(10, 10)),
+      'the system back gesture': (tester) async {
+        await tester.binding.handlePopRoute();
+      },
+      'a swipe down': (tester) => tester.drag(
+        find.byType(SignerPickerSheet),
+        const Offset(0, 1200),
+      ),
+    };
+
+    for (final entry in dismissals.entries) {
+      testWidgets(
+        'dismissing a sheet opened by show with ${entry.key} closes only the '
+        'sheet and ends the call without a confirmation',
+        (tester) async {
+          final call = await openSheet(tester);
+
+          await entry.value(tester);
+          await tester.pumpAndSettle();
+
+          expect(find.byType(SignerPickerSheet), findsNothing);
+          expect(find.text('Open picker'), findsOneWidget);
+          expect(call.completed(), isTrue);
+          expect(call.confirms(), 0);
+        },
+      );
+    }
+
+    testWidgets(
+      'confirming a sheet opened by show closes only the sheet and confirms '
+      'once',
+      (tester) async {
+        final call = await openSheet(tester);
+
+        await tester.tap(find.text('Confirm (1 selected)'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SignerPickerSheet), findsNothing);
+        expect(find.text('Open picker'), findsOneWidget);
+        expect(call.completed(), isTrue);
+        expect(call.confirms(), 1);
+      },
+    );
+
     testWidgets('onCancel called when Cancel tapped', (tester) async {
       var cancelled = false;
       await tester.pumpWidget(

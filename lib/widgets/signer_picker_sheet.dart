@@ -351,7 +351,9 @@ class SignerPickerSheet extends StatefulWidget {
         availableSigners: availableSigners,
         connectedCredentialId: connectedCredentialId,
         onConfirm: onConfirm,
-        onCancel: () => Navigator.of(context).pop(),
+        // The sheet pops its own route on Cancel; a second pop here would
+        // also close the screen that opened it.
+        onCancel: () {},
         validateDelegatedSecret: validateDelegatedSecret,
         validateEd25519Secret: validateEd25519Secret,
         walletConnector: walletConnector,
