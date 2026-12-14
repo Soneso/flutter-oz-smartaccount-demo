@@ -7,23 +7,9 @@
 | `run_web_dev.sh` | Start / stop the Flutter web dev server |
 | `start_coordination_server.sh` | Start the agent-signer coordination server with a chosen token/port (and optional store) |
 | `agent_browser_webauthn.sh` | Attach a virtual WebAuthn authenticator to an agent-browser session |
-| `scenarios/` | End-to-end browser test scenarios (one script per user flow); see [scenarios/README.md](scenarios/README.md) |
 
 External wallet connection uses `reown_core` + `reown_sign` (WalletConnect) on
 mobile and the Freighter browser extension on web.
-
-## End-to-end browser scenarios
-
-The `tool/scenarios/` directory holds executable end-to-end scenario scripts
-that drive a real Chrome browser through full user flows (wallet creation,
-transfers, allowance approvals, context-rule edits, and more) on Stellar
-testnet and assert the expected UI state. Each script auto-builds the web
-bundle, starts the static server, attaches a virtual WebAuthn authenticator,
-runs the flow, and prints `PASS` / `FAIL`. See
-[scenarios/README.md](scenarios/README.md) for the list, prerequisites, and
-usage.
-
----
 
 ## Starting the web dev server
 

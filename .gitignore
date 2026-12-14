@@ -49,9 +49,6 @@ ios/Podfile.lock
 tool/.web_dev.pid
 tool/.web_dev.log
 
-# Browser-test scenario artifacts (screenshots, logs, CDP transcripts)
-tool/scenarios/artifacts/
-
 # Secrets / local environment overrides
 *.env
 .env.*
