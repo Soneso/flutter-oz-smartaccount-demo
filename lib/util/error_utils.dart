@@ -108,6 +108,28 @@ Future<T> withReadableRuleErrors<T>(Future<T> Function() action) async {
 }
 
 // ---------------------------------------------------------------------------
+// Contract error 3002 (UnvalidatedContext)
+// ---------------------------------------------------------------------------
+
+/// Plain explanation of the smart account's UnvalidatedContext error, which
+/// the contract reports as a bare error code.
+const String unvalidatedContextMessage =
+    'The account did not accept the signatures. A rule without policies '
+    'needs a signature from each of its signers, and a rule with policies '
+    'needs the signatures its policies require.';
+
+final RegExp _unvalidatedContextPattern = RegExp(
+  r'Error\(\s*Contract\s*,\s*#'
+  '${OZContractErrorCodes.unvalidatedContext}'
+  r'\s*\)',
+);
+
+/// True when the failure text [raw] reports the smart account's
+/// UnvalidatedContext error, `Error(Contract, #3002)`.
+bool reportsUnvalidatedContext(String? raw) =>
+    raw != null && _unvalidatedContextPattern.hasMatch(raw);
+
+// ---------------------------------------------------------------------------
 // Classification helpers
 // ---------------------------------------------------------------------------
 
@@ -233,10 +255,7 @@ DemoError classifyError(Object error, {String? context}) {
       OZContractErrorCodes.decodeFromSimulationException(error)?.code ==
           OZContractErrorCodes.unvalidatedContext) {
     return DemoError(
-      message:
-          '${prefix}The account did not accept the signatures. A rule '
-          'without policies needs a signature from each of its signers, and '
-          'a rule with policies needs the signatures its policies require.',
+      message: '$prefix$unvalidatedContextMessage',
       category: DemoErrorCategory.onChain,
       cause: error,
     );

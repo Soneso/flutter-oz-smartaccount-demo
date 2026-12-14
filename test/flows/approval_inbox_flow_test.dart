@@ -17,14 +17,19 @@ import 'package:smart_account_demo/flows/signer_info.dart'
 import 'package:smart_account_demo/services/coordination_client.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/util/error_utils.dart'
-    show DemoError, DemoErrorCategory, contextRuleSelectionPrefix;
+    show
+        DemoError,
+        DemoErrorCategory,
+        contextRuleSelectionPrefix,
+        unvalidatedContextMessage;
 import 'package:smart_account_demo/util/format_utils.dart'
     show truncateCredentialId;
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import 'approval_inbox_test_support.dart';
+import 'passkey_test_support.dart';
 import 'transfer_test_support.dart'
-    show MockContextRuleManager, TransferFixtures;
+    show MockContextRuleManager, TransferFixtures, makeCancelledError;
 
 /// The recipient G-address the transfer fixtures encode in their args.
 const String _fixtureRecipient =
@@ -761,6 +766,7 @@ void main() {
           resolveContractCall: () => blocking,
           resolveConnectedAccount: () => fixtureSmartAccount,
           loadSigners: connectedPasskeyOnlySigners,
+          resolvePasskeyProvider: () => null,
         );
 
         final firstFuture = flow.approveRequest(request); // in flight, blocked
@@ -777,6 +783,99 @@ void main() {
         expect(blocking.callCount, 1);
       },
     );
+  });
+
+  group('ApprovalInboxFlow.approveRequest: failures', () {
+    ApprovalInboxFlowTestDeps inboxWith(
+      CoordinationRequest request, {
+      WebAuthnProvider? passkeyProvider,
+    }) => makeInboxFlow(
+      coordination: FakeCoordinationClient(
+        pending: <CoordinationRequest>[request],
+      ),
+      passkeyProvider: passkeyProvider,
+    );
+
+    test('a cancelled prompt names no passkey', () async {
+      final request = buildRequest(args: transferArgsBase64());
+      final deps = inboxWith(
+        request,
+        passkeyProvider: await recorderAfterCancelledAuthentication(
+          testPasskey(),
+        ),
+      );
+      deps.contractCall.error = makeCancelledError();
+
+      final result = await deps.flow.approveRequest(request);
+
+      expect(result.error, 'Passkey authentication cancelled');
+    });
+
+    test('a failure after a cancelled prompt names no passkey', () async {
+      final request = buildRequest(args: transferArgsBase64());
+      final deps = inboxWith(
+        request,
+        passkeyProvider: await recorderAfterCancelledAuthentication(
+          testPasskey(),
+        ),
+      );
+      deps.contractCall.error = const WebAuthnAuthenticationFailed('Authenticator not available');
+
+      final result = await deps.flow.approveRequest(request);
+
+      expect(result.error, 'Authenticator not available');
+    });
+
+    test('a failed authentication names the passkey', () async {
+      final passkey = testPasskey();
+      final request = buildRequest(args: transferArgsBase64());
+      final deps = inboxWith(
+        request,
+        passkeyProvider: await recorderAfterFailedAuthentication(passkey),
+      );
+      deps.contractCall.error = const WebAuthnAuthenticationFailed(
+        'Authenticator not available',
+      );
+
+      final result = await deps.flow.approveRequest(request);
+
+      expect(
+        result.error,
+        'Passkey ${passkeyLabel(passkey)} did not sign: '
+        'Authenticator not available',
+      );
+    });
+
+    test('a thrown UnvalidatedContext shows the plain message', () async {
+      final request = buildRequest(args: transferArgsBase64());
+      final deps = inboxWith(request);
+      deps.contractCall.error =
+          SmartAccountTransactionSimulationFailed.withSimulationData(
+            'Transaction simulation failed',
+            diagnosticEventsXdr: const <String>[],
+            reportedContractError: SimulateTransactionResponse.fromJson({
+              'result': {'error': 'HostError: Error(Contract, #3002)'},
+            }).reportedContractError(),
+          );
+
+      final result = await deps.flow.approveRequest(request);
+
+      expect(result.error, unvalidatedContextMessage);
+    });
+
+    test('an unsuccessful UnvalidatedContext result shows the plain message',
+        () async {
+      final request = buildRequest(args: transferArgsBase64());
+      final deps = inboxWith(request);
+      deps.contractCall.result = const OZTransactionResult(
+        success: false,
+        error: 'HostError: Error(Contract, #3002)',
+      );
+
+      final result = await deps.flow.approveRequest(request);
+
+      expect(result.error, 'Approval failed: $unvalidatedContextMessage');
+    });
   });
 }
 

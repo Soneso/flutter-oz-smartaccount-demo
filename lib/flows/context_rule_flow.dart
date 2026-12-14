@@ -24,7 +24,6 @@
 /// - [submitContextRuleEdits]      — apply an [ContextRuleEditDiff] sequentially.
 library;
 
-import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -434,9 +433,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
             selectedSigners: selectedSigners,
           ),
         );
-      } on WebAuthnCancelled catch (e) {
-        final named = _namedPasskeyFailure(e);
-        if (named != null) return ContextRuleResult(success: false, error: named);
+      } on WebAuthnCancelled {
         _activityLog.info('Passkey authentication cancelled');
         return const ContextRuleResult(
           success: false,
@@ -1210,23 +1207,14 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   }
 
   /// Returns a message that names the passkey whose authentication failed
-  /// for [error], and logs it; null when [error] is not a WebAuthn failure or
-  /// the failed request did not name one passkey.
+  /// for [error], and logs it; null when [error] is not a WebAuthn failure,
+  /// is the user's cancellation, or the failed request named no passkey.
   String? _namedPasskeyFailure(Object error) {
-    if (error is! WebAuthnException) return null;
-    final provider = _environment?.webauthnProvider;
-    if (provider is! RecordingWebAuthnProvider) return null;
-    final credentialId = provider.takeFailedCredentialId();
-    if (credentialId == null) return null;
-    final label = truncateCredentialId(
-      base64Url.encode(credentialId).replaceAll('=', ''),
+    final message = describePasskeyFailure(
+      error,
+      _environment?.webauthnProvider,
     );
-    final message = 'Passkey $label did not sign: ${error.message}';
-    if (error is WebAuthnCancelled) {
-      _activityLog.info(message);
-    } else {
-      _activityLog.error(message);
-    }
+    if (message != null) _activityLog.error(message);
     return message;
   }
 

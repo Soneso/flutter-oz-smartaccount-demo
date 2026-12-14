@@ -27,6 +27,7 @@ import '../state/demo_state.dart';
 import '../util/error_utils.dart';
 import '../util/format_utils.dart';
 import '../util/keypair_registration.dart';
+import '../util/recording_webauthn_provider.dart';
 import '../util/selected_signer_builder.dart' show SelectedSignerBuilder;
 import 'main_screen_flow.dart';
 import 'multi_signer_registrar.dart';
@@ -652,6 +653,11 @@ final class TransferFlow with MultiSignerRegistrar {
   /// `'Transfer failed:'` prefix, matching the remove/add/edit classify
   /// methods.
   String classifyTransferError(Object error) {
+    final named = describePasskeyFailure(error, _demoState.webAuthnProvider);
+    if (named != null) {
+      _activityLog.error(named);
+      return named;
+    }
     return classifyActionError(
       error,
       _activityLog,

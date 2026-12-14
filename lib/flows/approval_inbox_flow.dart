@@ -36,15 +36,22 @@ import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart'
         OZTransactionResult,
         StrKey,
         WebAuthnCancelled,
+        WebAuthnProvider,
         XdrSCVal,
         XdrSCValType;
 
 import '../config/demo_config.dart' show demoTokenDecimals;
 import '../services/coordination_client.dart';
 import '../state/activity_log_state.dart';
-import '../util/error_utils.dart' show classifyError, withReadableRuleErrors;
+import '../util/error_utils.dart'
+    show
+        classifyError,
+        reportsUnvalidatedContext,
+        unvalidatedContextMessage,
+        withReadableRuleErrors;
 import '../util/format_utils.dart'
     show formatBaseUnitsAsDecimal, truncateAddress;
+import '../util/recording_webauthn_provider.dart' show describePasskeyFailure;
 import 'approve_flow.dart' show ContractCallType;
 import 'signer_info.dart' show LoadAvailableSignersResult, SignerKind;
 
@@ -229,12 +236,14 @@ final class ApprovalInboxFlow {
     required String? Function() resolveConnectedAccount,
     required Future<LoadAvailableSignersResult> Function(String target)
     loadSigners,
+    required WebAuthnProvider? Function() resolvePasskeyProvider,
     int tokenDecimals = demoTokenDecimals,
   }) : _coordination = coordination,
        _activityLog = activityLog,
        _resolveContractCall = resolveContractCall,
        _resolveConnectedAccount = resolveConnectedAccount,
        _loadSigners = loadSigners,
+       _resolvePasskeyProvider = resolvePasskeyProvider,
        _tokenDecimals = tokenDecimals;
 
   final CoordinationClient _coordination;
@@ -246,6 +255,9 @@ final class ApprovalInboxFlow {
   /// authorizes a call to the given target contract.
   final Future<LoadAvailableSignersResult> Function(String target)
   _loadSigners;
+
+  /// Resolves the WebAuthn provider that records which passkey failed.
+  final WebAuthnProvider? Function() _resolvePasskeyProvider;
   final int _tokenDecimals;
 
   /// True while an approve call is executing, guarding against concurrent
@@ -512,13 +524,20 @@ final class ApprovalInboxFlow {
           error: 'Passkey authentication cancelled',
         );
       } catch (e) {
+        final named = describePasskeyFailure(e, _resolvePasskeyProvider());
+        if (named != null) {
+          _activityLog.error(named);
+          return ApprovalResult(success: false, error: named);
+        }
         final classified = classifyError(e);
         _activityLog.error('Approval failed: ${classified.message}');
         return ApprovalResult(success: false, error: classified.message);
       }
 
       if (!result.success) {
-        final message = 'Approval failed: ${result.error ?? 'Unknown error'}';
+        final message = reportsUnvalidatedContext(result.error)
+            ? 'Approval failed: $unvalidatedContextMessage'
+            : 'Approval failed: ${result.error ?? 'Unknown error'}';
         _activityLog.error(message);
         return ApprovalResult(success: false, error: message);
       }

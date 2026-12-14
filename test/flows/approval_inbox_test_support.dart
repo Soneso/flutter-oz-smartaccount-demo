@@ -229,6 +229,7 @@ ApprovalInboxFlowTestDeps makeInboxFlow({
   String? connectedAccount = fixtureSmartAccount,
   Future<LoadAvailableSignersResult> Function(String target) loadSigners =
       connectedPasskeyOnlySigners,
+  WebAuthnProvider? passkeyProvider,
 }) {
   final container = ProviderContainer();
   addTearDown(container.dispose);
@@ -243,6 +244,7 @@ ApprovalInboxFlowTestDeps makeInboxFlow({
     resolveContractCall: () => connected ? mockCall : null,
     resolveConnectedAccount: () => connected ? connectedAccount : null,
     loadSigners: loadSigners,
+    resolvePasskeyProvider: () => passkeyProvider,
   );
 
   return ApprovalInboxFlowTestDeps(

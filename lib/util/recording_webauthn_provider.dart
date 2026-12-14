@@ -2,9 +2,12 @@
 /// authentication asked for.
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
+
+import 'format_utils.dart' show truncateCredentialId;
 
 /// Delegates to another [WebAuthnProvider] and remembers the credential id
 /// of the last failed authentication, so a failed multi-signer operation
@@ -17,8 +20,9 @@ final class RecordingWebAuthnProvider extends WebAuthnProvider {
   Uint8List? _failedCredentialId;
 
   /// Returns the credential id of the last authentication when it failed
-  /// and named exactly one credential, then forgets it. Returns null after
-  /// a success, a registration, or an earlier call.
+  /// with a WebAuthn failure other than a cancellation and named exactly one
+  /// credential, then forgets it. Returns null after a success, a
+  /// cancellation, a registration, or an earlier call.
   Uint8List? takeFailedCredentialId() {
     final id = _failedCredentialId;
     _failedCredentialId = null;
@@ -50,11 +54,31 @@ final class RecordingWebAuthnProvider extends WebAuthnProvider {
         challenge: challenge,
         allowCredentials: allowCredentials,
       );
-    } catch (_) {
-      if (allowCredentials != null && allowCredentials.length == 1) {
+    } on WebAuthnException catch (e) {
+      // A cancellation is the user's choice, not a passkey that failed to
+      // sign, so it leaves nothing to name.
+      if (e is! WebAuthnCancelled &&
+          allowCredentials != null &&
+          allowCredentials.length == 1) {
         _failedCredentialId = allowCredentials.single.id;
       }
       rethrow;
     }
   }
+}
+
+/// Returns a message that names the passkey whose authentication failed for
+/// [error], or null when [error] is not a WebAuthn failure, [provider] does
+/// not record failures, or it recorded none.
+///
+/// Reading the recorded failure clears it, so each failure is named once.
+String? describePasskeyFailure(Object error, WebAuthnProvider? provider) {
+  if (error is! WebAuthnException) return null;
+  if (provider is! RecordingWebAuthnProvider) return null;
+  final credentialId = provider.takeFailedCredentialId();
+  if (credentialId == null) return null;
+  final label = truncateCredentialId(
+    base64Url.encode(credentialId).replaceAll('=', ''),
+  );
+  return 'Passkey $label did not sign: ${error.message}';
 }

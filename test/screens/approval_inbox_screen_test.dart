@@ -253,6 +253,7 @@ void main() {
         resolveContractCall: () => blocking,
         resolveConnectedAccount: () => fixtureSmartAccount,
         loadSigners: connectedPasskeyOnlySigners,
+        resolvePasskeyProvider: () => null,
       );
 
       await tester.pumpWidget(
@@ -310,6 +311,7 @@ void main() {
           resolveContractCall: () => blocking,
           resolveConnectedAccount: () => fixtureSmartAccount,
           loadSigners: connectedPasskeyOnlySigners,
+          resolvePasskeyProvider: () => null,
         );
 
         await tester.pumpWidget(
@@ -611,6 +613,7 @@ void main() {
           resolveConnectedAccount: () =>
               container.read(demoStateProvider).contractId,
           loadSigners: connectedPasskeyOnlySigners,
+          resolvePasskeyProvider: () => null,
         );
 
         await tester.pumpWidget(
@@ -703,6 +706,7 @@ void main() {
           resolveConnectedAccount: () =>
               container.read(demoStateProvider).contractId,
           loadSigners: connectedPasskeyOnlySigners,
+          resolvePasskeyProvider: () => null,
         );
 
         await tester.pumpWidget(

@@ -23,6 +23,7 @@ import 'package:smart_account_demo/util/policy_type.dart' show PolicyType;
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import 'context_rule_test_support.dart';
+import 'passkey_test_support.dart';
 
 // ---------------------------------------------------------------------------
 // Fixtures / helpers
@@ -345,6 +346,61 @@ void main() {
       expect(decimals, 6);
       expect(h.environment.fetchTokenDecimalsCallCount, 1);
       expect(h.environment.lastFetchTokenDecimalsContract, fixtureContractId);
+    });
+  });
+
+  group('DelegateToAgentFlow: a passkey that does not sign', () {
+    Future<DelegationResult> delegateFailingWith(
+      Object failure, {
+      bool promptCancelled = false,
+    }) async {
+      final h = _makeHarness();
+      h.environment.webauthnProvider = promptCancelled
+          ? await recorderAfterCancelledAuthentication(testPasskey())
+          : await recorderAfterFailedAuthentication(testPasskey());
+      h.manager.addError = failure;
+      return h.flow.delegateToAgent(
+        agentPublicKey: h.agentPublicKey,
+        tokenContract: _tokenContract,
+        amount: '100',
+        periodLedgers: ledgersPerDay,
+        validUntilOffsetLedgers: ledgersPerDay,
+        tokenDecimals: 7,
+      );
+    }
+
+    test('a failed delegation names the passkey', () async {
+      final result = await delegateFailingWith(
+        const WebAuthnAuthenticationFailed('Authenticator not available'),
+      );
+
+      expect(result.success, isFalse);
+      expect(
+        result.error,
+        'Passkey ${passkeyLabel(testPasskey())} did not sign: '
+        'Authenticator not available',
+      );
+    });
+
+    test('a cancelled delegation names no passkey', () async {
+      final result = await delegateFailingWith(
+        makeCancelledError(),
+        promptCancelled: true,
+      );
+
+      expect(result.error, 'Passkey authentication cancelled');
+    });
+
+    test('a failure after a cancelled prompt names no passkey', () async {
+      final result = await delegateFailingWith(
+        const WebAuthnAuthenticationFailed('Authenticator not available'),
+        promptCancelled: true,
+      );
+
+      expect(
+        result.error,
+        'Failed to create context rule: Authenticator not available',
+      );
     });
   });
 }

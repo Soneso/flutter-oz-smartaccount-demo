@@ -28,10 +28,10 @@ import 'package:smart_account_demo/util/error_utils.dart'
     show ContextRuleSelectionException, DemoError, DemoErrorCategory;
 import 'package:smart_account_demo/util/format_utils.dart'
     show truncateCredentialId;
-import 'package:smart_account_demo/util/recording_webauthn_provider.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import 'context_rule_test_support.dart';
+import 'passkey_test_support.dart';
 
 // ---------------------------------------------------------------------------
 // _makeFlowWithCustomManager — builds a [ContextRuleFlow] backed by an
@@ -545,10 +545,15 @@ void main() {
       _credentialId(_passkey(MockBuilderEnvironment(), seed: 0x30)),
     );
 
-    Future<ContextRuleResult> addRuleFailingWith(Object error) async {
+    Future<ContextRuleResult> addRuleFailingWith(
+      Object error, {
+      bool promptCancelled = false,
+    }) async {
       final env = MockBuilderEnvironment();
       final passkey = _passkey(env, seed: 0x30);
-      env.webauthnProvider = await _recorderAfterFailedAuthentication(passkey);
+      env.webauthnProvider = promptCancelled
+          ? await recorderAfterCancelledAuthentication(passkey)
+          : await recorderAfterFailedAuthentication(passkey);
       final mgr = MockContextRuleFlowManager()..addError = error;
       final deps = ContextRuleFixtures.makeFlowWithDeps(
         manager: mgr,
@@ -562,15 +567,27 @@ void main() {
       );
     }
 
-    test('creating a rule names the passkey whose prompt was cancelled',
+    test('a cancelled prompt while creating a rule names no passkey',
         () async {
-      final result = await addRuleFailingWith(makeCancelledError());
+      final result = await addRuleFailingWith(
+        makeCancelledError(),
+        promptCancelled: true,
+      );
 
       expect(result.success, isFalse);
+      expect(result.error, 'Passkey authentication cancelled');
+    });
+
+    test('a failure after a cancelled prompt while creating a rule names no '
+        'passkey', () async {
+      final result = await addRuleFailingWith(
+        const WebAuthnAuthenticationFailed('Authenticator not available'),
+        promptCancelled: true,
+      );
+
       expect(
         result.error,
-        'Passkey $failedLabel did not sign: User cancelled the passkey '
-        'ceremony.',
+        'Failed to create context rule: Authenticator not available',
       );
     });
 
@@ -590,34 +607,67 @@ void main() {
         () async {
       final env = MockBuilderEnvironment();
       final passkey = _passkey(env, seed: 0x30);
-      env.webauthnProvider = await _recorderAfterFailedAuthentication(passkey);
+      env.webauthnProvider = await recorderAfterFailedAuthentication(passkey);
       final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
+      const failure = WebAuthnAuthenticationFailed('Authenticator not available');
 
       expect(
-        deps.flow.classifyRemovalError(makeCancelledError()),
+        deps.flow.classifyRemovalError(failure),
         'Passkey ${truncateCredentialId(_credentialId(passkey))} did not '
-        'sign: User cancelled the passkey ceremony.',
+        'sign: Authenticator not available',
       );
       // The recorded failure belongs to that one error.
+      expect(
+        deps.flow.classifyRemovalError(failure),
+        isNot(contains('did not sign')),
+      );
+    });
+
+    test('a cancelled removal prompt names no passkey', () async {
+      final env = MockBuilderEnvironment();
+      env.webauthnProvider = await recorderAfterCancelledAuthentication(
+        _passkey(env, seed: 0x30),
+      );
+      final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
+
       expect(
         deps.flow.classifyRemovalError(makeCancelledError()),
         'Passkey authentication cancelled',
       );
     });
 
-    test('the edit failure names the passkey whose authentication failed',
+    test('a removal failure after a cancelled prompt names no passkey',
         () async {
       final env = MockBuilderEnvironment();
-      final passkey = _passkey(env, seed: 0x30);
-      env.webauthnProvider = await _recorderAfterFailedAuthentication(passkey);
+      env.webauthnProvider = await recorderAfterCancelledAuthentication(
+        _passkey(env, seed: 0x30),
+      );
+      final deps = ContextRuleFixtures.makeFlowWithDeps(environment: env);
+
+      expect(
+        deps.flow.classifyRemovalError(
+          const WebAuthnAuthenticationFailed('Authenticator not available'),
+        ),
+        'Removal failed: Authenticator not available',
+      );
+    });
+
+    Future<ContextRuleEditResult> renameFailingWith(
+      Object error,
+      OZExternalSigner passkey,
+      MockBuilderEnvironment env, {
+      bool promptCancelled = false,
+    }) async {
+      env.webauthnProvider = promptCancelled
+          ? await recorderAfterCancelledAuthentication(passkey)
+          : await recorderAfterFailedAuthentication(passkey);
       final mgr = MockContextRuleFlowManager()
-        ..editErrors['updateName'] = makeCancelledError();
+        ..editErrors['updateName'] = error;
       final deps = ContextRuleFixtures.makeFlowWithDeps(
         manager: mgr,
         environment: env,
       );
-
-      final result = await deps.flow.submitContextRuleEdits(
+      return deps.flow.submitContextRuleEdits(
         diff: const ContextRuleEditDiff(
           ruleId: 0,
           nameChanged: true,
@@ -633,12 +683,51 @@ void main() {
         selectedSigners: const <OZSelectedSigner>[],
         onProgress: (_) {},
       );
+    }
+
+    test('the edit failure names the passkey whose authentication failed',
+        () async {
+      final env = MockBuilderEnvironment();
+      final passkey = _passkey(env, seed: 0x30);
+
+      final result = await renameFailingWith(
+        const WebAuthnAuthenticationFailed('Authenticator not available'),
+        passkey,
+        env,
+      );
 
       expect(
         result.error,
         'Passkey ${truncateCredentialId(_credentialId(passkey))} did not '
-        'sign: User cancelled the passkey ceremony.',
+        'sign: Authenticator not available',
       );
+    });
+
+    test('a cancelled edit prompt names no passkey', () async {
+      final env = MockBuilderEnvironment();
+
+      final result = await renameFailingWith(
+        makeCancelledError(),
+        _passkey(env, seed: 0x30),
+        env,
+        promptCancelled: true,
+      );
+
+      expect(result.error, 'Passkey authentication cancelled');
+    });
+
+    test('an edit failure after a cancelled prompt names no passkey',
+        () async {
+      final env = MockBuilderEnvironment();
+
+      final result = await renameFailingWith(
+        const WebAuthnAuthenticationFailed('Authenticator not available'),
+        _passkey(env, seed: 0x30),
+        env,
+        promptCancelled: true,
+      );
+
+      expect(result.error, 'Authenticator not available');
     });
   });
 
@@ -1907,39 +1996,3 @@ OZExternalSigner _passkey(MockBuilderEnvironment env, {required int seed}) =>
 
 String _credentialId(OZExternalSigner signer) =>
     OZSmartAccountBuilders.getCredentialIdStringFromSigner(signer)!;
-
-/// Returns a [RecordingWebAuthnProvider] whose last authentication, for
-/// [passkey], was cancelled.
-Future<RecordingWebAuthnProvider> _recorderAfterFailedAuthentication(
-  OZExternalSigner passkey,
-) async {
-  final recorder = RecordingWebAuthnProvider(_CancellingWebAuthnProvider());
-  await expectLater(
-    recorder.authenticate(
-      challenge: Uint8List(32),
-      allowCredentials: [
-        WebAuthnAllowCredential(
-          id: OZSmartAccountBuilders.getCredentialIdFromSigner(passkey)!,
-        ),
-      ],
-    ),
-    throwsA(isA<WebAuthnCancelled>()),
-  );
-  return recorder;
-}
-
-/// [WebAuthnProvider] whose every ceremony is cancelled.
-final class _CancellingWebAuthnProvider extends WebAuthnProvider {
-  @override
-  Future<WebAuthnRegistrationResult> register({
-    required Uint8List challenge,
-    required Uint8List userId,
-    required String userName,
-  }) async => throw makeCancelledError();
-
-  @override
-  Future<WebAuthnAuthenticationResult> authenticate({
-    required Uint8List challenge,
-    List<WebAuthnAllowCredential>? allowCredentials,
-  }) async => throw makeCancelledError();
-}

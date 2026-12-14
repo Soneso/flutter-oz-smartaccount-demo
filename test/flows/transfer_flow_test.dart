@@ -21,6 +21,7 @@ import 'package:smart_account_demo/util/error_utils.dart'
     show ContextRuleSelectionException;
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
+import 'passkey_test_support.dart';
 import 'transfer_test_support.dart';
 
 void main() {
@@ -1316,6 +1317,59 @@ void main() {
 
       final classified = flow.classifyTransferError(caught);
       expect(classified, equals('Transfer failed: $expectedReadable'));
+    });
+  });
+
+  group('TransferFlow: a passkey that does not sign', () {
+    Future<String> classifiedTransferFailure(
+      Object failure, {
+      bool promptCancelled = false,
+    }) async {
+      final deps = TransferFixtures.makeFlowWithDeps();
+      deps.demoState.webAuthnProvider = promptCancelled
+          ? await recorderAfterCancelledAuthentication(testPasskey())
+          : await recorderAfterFailedAuthentication(testPasskey());
+      deps.transactionOps.error = failure;
+      final Object error = await deps.flow
+          .transfer(
+            tokenContract: TransferFixtures.nativeTokenContract,
+            recipient: TransferFixtures.defaultRecipient,
+            amount: TransferFixtures.defaultAmount,
+            tokenLabel: 'XLM',
+          )
+          .then<Object>((_) => fail('the transfer must fail'))
+          .catchError((Object e) => e);
+      return deps.flow.classifyTransferError(error);
+    }
+
+    test('a failed transfer names the passkey whose prompt failed', () async {
+      expect(
+        await classifiedTransferFailure(
+          const WebAuthnAuthenticationFailed('Authenticator not available'),
+        ),
+        'Passkey ${passkeyLabel(testPasskey())} did not sign: '
+        'Authenticator not available',
+      );
+    });
+
+    test('a cancelled transfer names no passkey', () async {
+      expect(
+        await classifiedTransferFailure(
+          makeCancelledError(),
+          promptCancelled: true,
+        ),
+        'Passkey authentication cancelled',
+      );
+    });
+
+    test('a failure after a cancelled prompt names no passkey', () async {
+      expect(
+        await classifiedTransferFailure(
+          const WebAuthnAuthenticationFailed('Authenticator not available'),
+          promptCancelled: true,
+        ),
+        'Transfer failed: Authenticator not available',
+      );
     });
   });
 }

@@ -34,6 +34,8 @@ import '../util/format_utils.dart'
         nativeTokenDecimals,
         addressToScVal,
         truncateAddress;
+import '../util/recording_webauthn_provider.dart'
+    show describePasskeyFailure;
 import 'context_rule_flow.dart' show ContextRuleFlow;
 import 'ed25519_signer_identity.dart';
 import 'multi_signer_registrar.dart';
@@ -348,6 +350,8 @@ final class ApproveFlow with MultiSignerRegistrar {
           error: 'Passkey authentication cancelled',
         );
       } catch (e) {
+        final named = _namedPasskeyFailure(e);
+        if (named != null) return ApproveResult(success: false, error: named);
         final classified = classifyError(e);
         _activityLog.error('Approve failed: ${classified.message}');
         return ApproveResult(success: false, error: classified.message);
@@ -429,6 +433,8 @@ final class ApproveFlow with MultiSignerRegistrar {
           error: 'Passkey authentication cancelled',
         );
       } catch (e) {
+        final named = _namedPasskeyFailure(e);
+        if (named != null) return ApproveResult(success: false, error: named);
         final classified = classifyError(e);
         _activityLog.error(
           'Multi-signer approve failed: ${classified.message}',
@@ -449,6 +455,15 @@ final class ApproveFlow with MultiSignerRegistrar {
     } finally {
       _isApproving = false;
     }
+  }
+
+  /// Returns a message that names the passkey whose authentication failed
+  /// for [error], and logs it; null for the user's cancellation or when no
+  /// failed passkey is recorded.
+  String? _namedPasskeyFailure(Object error) {
+    final message = describePasskeyFailure(error, _demoState.webAuthnProvider);
+    if (message != null) _activityLog.error(message);
+    return message;
   }
 
   // -------------------------------------------------------------------------

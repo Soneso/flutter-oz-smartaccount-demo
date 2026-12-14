@@ -20,6 +20,7 @@ import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import 'approve_test_support.dart';
+import 'passkey_test_support.dart';
 import 'transfer_test_support.dart' show makeCancelledError, MockNetworkError;
 
 void main() {
@@ -572,5 +573,74 @@ void main() {
         equals('Multi-signer approve failed: $expectedMessage'),
       );
     });
+  });
+
+  group('ApproveFlow: a passkey that does not sign', () {
+    Future<ApproveResult> approveFailingWith(
+      Object failure, {
+      bool multiSigner = false,
+      bool promptCancelled = false,
+    }) async {
+      final deps = ApproveFixtures.makeFlowWithDeps();
+      deps.demoState.webAuthnProvider = promptCancelled
+          ? await recorderAfterCancelledAuthentication(testPasskey())
+          : await recorderAfterFailedAuthentication(testPasskey());
+      if (!multiSigner) {
+        deps.contractCall.error = failure;
+        return deps.flow.approveAllowance(
+          tokenContract: ApproveFixtures.defaultTokenContract,
+          spenderAddress: ApproveFixtures.defaultSpender,
+          amount: ApproveFixtures.defaultAmount,
+          expirationLedgerOffset: 17280,
+        );
+      }
+      deps.multiSignerContractCall.error = failure;
+      return deps.flow.multiSignerApproveAllowance(
+        tokenContract: ApproveFixtures.defaultTokenContract,
+        spenderAddress: ApproveFixtures.defaultSpender,
+        amount: '5.0',
+        expirationLedgerOffset: 172800,
+        selectedSigners: const <OZSelectedSigner>[],
+      );
+    }
+
+    for (final multiSigner in [false, true]) {
+      final kind = multiSigner ? 'multi-signer' : 'single-signer';
+
+      test('a failed $kind approval names the passkey', () async {
+        final result = await approveFailingWith(
+          const WebAuthnAuthenticationFailed('Authenticator not available'),
+          multiSigner: multiSigner,
+        );
+
+        expect(result.success, isFalse);
+        expect(
+          result.error,
+          'Passkey ${passkeyLabel(testPasskey())} did not sign: '
+          'Authenticator not available',
+        );
+      });
+
+      test('a cancelled $kind approval names no passkey', () async {
+        final result = await approveFailingWith(
+          makeCancelledError(),
+          multiSigner: multiSigner,
+          promptCancelled: true,
+        );
+
+        expect(result.error, 'Passkey authentication cancelled');
+      });
+
+      test('a $kind failure after a cancelled prompt names no passkey',
+          () async {
+        final result = await approveFailingWith(
+          const WebAuthnAuthenticationFailed('Authenticator not available'),
+          multiSigner: multiSigner,
+          promptCancelled: true,
+        );
+
+        expect(result.error, 'Authenticator not available');
+      });
+    }
   });
 }
