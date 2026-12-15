@@ -21,6 +21,7 @@ Widget _buildCard({
   bool isDeploying = false,
   String? deployProgress,
   bool showRetryDeploy = true,
+  bool occupied = false,
   String? errorMessage,
   Future<void> Function()? onRetry,
   Future<void> Function()? onDelete,
@@ -35,6 +36,7 @@ Widget _buildCard({
         isDeploying: isDeploying,
         deployProgress: deployProgress,
         showRetryDeploy: showRetryDeploy,
+        occupied: occupied,
         errorMessage: errorMessage,
         onRetryDeploy: onRetry ?? () async {},
         onDelete: onDelete ?? () async {},
@@ -59,9 +61,12 @@ void main() {
       expect(find.text('Contract ID:'), findsOneWidget);
     });
 
-    testWidgets('shows "Retry Deploy" button', (tester) async {
+    testWidgets('shows "Retry Deploy" button and no "Address taken"', (
+      tester,
+    ) async {
       await tester.pumpWidget(_buildCard());
       expect(find.text('Retry Deploy'), findsOneWidget);
+      expect(find.text('Address taken'), findsNothing);
     });
 
     testWidgets('shows "Delete" button', (tester) async {
@@ -167,6 +172,23 @@ void main() {
         expect(find.byType(OutlinedButton), findsOneWidget);
       },
     );
+
+    testWidgets('occupied shows "Address taken" and hides Retry Deploy', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_buildCard(occupied: true));
+      expect(find.text('Address taken'), findsOneWidget);
+      expect(
+        find.text(
+          "A wallet already at this passkey's address fails this app's "
+          'creation checks, so the passkey cannot be deployed there.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Retry Deploy'), findsNothing);
+      expect(find.byType(FilledButton), findsNothing);
+      expect(find.text('Delete'), findsOneWidget);
+    });
 
     testWidgets('shows inline error when errorMessage is set', (tester) async {
       await tester.pumpWidget(_buildCard(errorMessage: 'Deployment failed.'));

@@ -116,6 +116,10 @@ typedef SmartAccountValidationException = sdk.SmartAccountValidationException;
 /// the full SDK surface.
 typedef OZStoredCredential = sdk.OZStoredCredential;
 
+/// Re-export of the SDK credential status. Used by the wallet connection
+/// screen to mark an occupied pending credential.
+typedef OZCredentialDeploymentStatus = sdk.OZCredentialDeploymentStatus;
+
 // ---------------------------------------------------------------------------
 // Builder-layer constants and helpers
 // ---------------------------------------------------------------------------

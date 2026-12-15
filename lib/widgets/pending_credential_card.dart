@@ -20,8 +20,9 @@ import 'loading_button.dart';
 /// Layout:
 /// - Truncated credential ID (first 12 / last 8 characters).
 /// - Truncated contract ID (first 12 / last 12 characters), or "Unknown".
-/// - "Retry Deploy" (primary, left, shown when [showRetryDeploy] is true)
-///   and "Delete" (outlined, right) buttons.
+/// - "Address taken" and its explanation when [occupied] is true.
+/// - "Retry Deploy" (primary, left, shown when [showRetryDeploy] is true and
+///   [occupied] is false) and "Delete" (outlined, right) buttons.
 ///
 /// Inline error [errorMessage] is shown beneath the buttons when non-null.
 class PendingCredentialCard extends StatelessWidget {
@@ -34,6 +35,7 @@ class PendingCredentialCard extends StatelessWidget {
     this.isDeploying = false,
     this.deployProgress,
     this.showRetryDeploy = true,
+    this.occupied = false,
     this.errorMessage,
     required this.onRetryDeploy,
     required this.onDelete,
@@ -71,6 +73,11 @@ class PendingCredentialCard extends StatelessWidget {
   /// visible while [isDeploying] is true so progress remains visible through
   /// post-reconciliation provisioning.
   final bool showRetryDeploy;
+
+  /// Whether the credential's status is occupied: a wallet already at the
+  /// passkey's address fails this app's creation checks. Hides "Retry
+  /// Deploy", because the passkey cannot be deployed at that address.
+  final bool occupied;
 
   /// Inline error shown beneath the buttons when non-null.
   final String? errorMessage;
@@ -116,10 +123,29 @@ class PendingCredentialCard extends StatelessWidget {
               label: 'Contract ID:',
               value: truncateContractId(contractId),
             ),
+            if (occupied) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Address taken',
+                style: textTheme.labelSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: colorScheme.onSurface,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                "A wallet already at this passkey's address fails this "
+                "app's creation checks, so the passkey cannot be deployed "
+                'there.',
+                style: textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             Row(
               children: [
-                if (showRetryDeploy) ...[
+                if (showRetryDeploy && !occupied) ...[
                   Expanded(
                     child: Semantics(
                       enabled: actionsEnabled,

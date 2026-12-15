@@ -243,11 +243,14 @@ final class WalletConnectionFixtures {
     String credentialId = defaultCredentialId,
     String? contractId = defaultContractId,
     String? nickname,
+    OZCredentialDeploymentStatus deploymentStatus =
+        OZCredentialDeploymentStatus.pending,
   }) => OZStoredCredential(
     credentialId: credentialId,
     contractId: contractId,
     publicKey: validPublicKey,
     nickname: nickname,
+    deploymentStatus: deploymentStatus,
   );
 
   /// Builds a [WalletConnectionFlow] with injected fakes and shared

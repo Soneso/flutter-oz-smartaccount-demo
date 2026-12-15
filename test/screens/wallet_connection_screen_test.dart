@@ -495,6 +495,53 @@ void main() {
       expect(find.textContaining('Pending Deployments'), findsOneWidget);
     });
 
+    testWidgets('occupied credential shows "Address taken" without Retry '
+        'Deploy; a pending one keeps Retry Deploy', (tester) async {
+      tester.view.physicalSize = const Size(800, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.reset());
+
+      final credentialOps = MockCredentialOperations()
+        ..pendingCredentials = [
+          WalletConnectionFixtures.storedCredential(
+            nickname: 'Row 1',
+            deploymentStatus: OZCredentialDeploymentStatus.occupied,
+          ),
+          WalletConnectionFixtures.storedCredential(
+            credentialId: WalletConnectionFixtures.altCredentialId,
+            contractId: WalletConnectionFixtures.altContractId,
+            nickname: 'Row 2',
+          ),
+        ];
+      final h = _buildHarness(credentialOps: credentialOps);
+
+      await tester.pumpWidget(h.widget);
+      await tester.pumpAndSettle();
+
+      final row1 = find.byType(PendingCredentialCard).at(0);
+      final row2 = find.byType(PendingCredentialCard).at(1);
+      expect(
+        find.descendant(of: row1, matching: find.text('Address taken')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: row1, matching: find.text('Retry Deploy')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: row1, matching: find.text('Delete')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: row2, matching: find.text('Address taken')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: row2, matching: find.text('Retry Deploy')),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('delete success removes card from list', (tester) async {
       tester.view.physicalSize = const Size(800, 2000);
       tester.view.devicePixelRatio = 1.0;

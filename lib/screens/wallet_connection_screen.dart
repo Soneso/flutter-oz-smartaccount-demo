@@ -15,7 +15,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../flows/context_rule_builder_types.dart'
-    show OZStoredCredential, WebAuthnCancelled;
+    show OZCredentialDeploymentStatus, OZStoredCredential, WebAuthnCancelled;
 import '../flows/wallet_connection_flow.dart';
 import '../navigation/routes.dart';
 import '../state/activity_log_state.dart';
@@ -345,6 +345,9 @@ class _WalletConnectionScreenState
             showRetryDeploy:
                 _deployingCredentialId == credential.credentialId ||
                 credential.credentialId != connectedCredentialId,
+            occupied:
+                credential.deploymentStatus ==
+                OZCredentialDeploymentStatus.occupied,
             errorMessage: _pendingErrors[credential.credentialId],
             onRetryDeploy: () => _handleRetryDeploy(credential.credentialId),
             onDelete: () => _handleDeletePending(credential.credentialId),
