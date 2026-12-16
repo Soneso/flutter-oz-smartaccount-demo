@@ -27,7 +27,11 @@ import '../flows/passkey_test_support.dart';
 // Helpers
 // ---------------------------------------------------------------------------
 
-Widget _wrapWithFlow(ContextRuleFlow? flow, {bool isConnected = true}) {
+Widget _wrapWithFlow(
+  ContextRuleFlow? flow, {
+  bool isConnected = true,
+  bool hasPasskey = true,
+}) {
   // The ContextRulesScreen reads demoStateProvider for the isConnected guard in
   // the UI. We set the initial state synchronously inside the build() callback
   // by having the notifier begin in connected state so the guard shows the
@@ -36,7 +40,10 @@ Widget _wrapWithFlow(ContextRuleFlow? flow, {bool isConnected = true}) {
   return ProviderScope(
     overrides: [
       demoStateProvider.overrideWith(
-        () => _ConnectedDemoStateNotifier(isConnected: isConnected),
+        () => _ConnectedDemoStateNotifier(
+          isConnected: isConnected,
+          hasPasskey: hasPasskey,
+        ),
       ),
       activityLogProvider.overrideWith(ActivityLogNotifier.new),
       contextRuleFlowProvider.overrideWithValue(flow),
@@ -418,6 +425,39 @@ void main() {
       },
     );
 
+    testWidgets('a wallet opened by its address with an empty signer list '
+        'shows the passkey message and removes nothing', (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      final mgr = MockContextRuleFlowManager()
+        ..rules = [makeRule(id: 0), makeRule(id: 2)]
+        ..removeResult = successResult();
+      await tester.pumpWidget(
+        _wrapWithFlow(_makeFlow(manager: mgr), hasPasskey: false),
+      );
+      await tester.pump();
+      await tester.pump();
+      // At removal no rule holds a signer.
+      mgr.rules = [
+        makeRule(id: 0, signers: const []),
+        makeRule(id: 2, signers: const []),
+      ];
+
+      await confirmRemoval(tester);
+
+      expect(find.text('Select Signers'), findsNothing);
+      expect(
+        find.text('Removing a context rule needs a connection with a passkey.'),
+        findsOneWidget,
+      );
+      expect(mgr.removeCallCount, 0);
+      expect(removeEnabled(tester), isTrue);
+    });
+
     testWidgets('cancelling the dialog enables Remove again', (tester) async {
       await openRules(tester);
 
@@ -520,18 +560,24 @@ void main() {
 /// A [DemoStateNotifier] that starts in the connected (or disconnected) state
 /// synchronously so the widget tree sees the correct guard state on first build.
 final class _ConnectedDemoStateNotifier extends DemoStateNotifier {
-  _ConnectedDemoStateNotifier({required bool isConnected})
-    : _startConnected = isConnected;
+  _ConnectedDemoStateNotifier({
+    required bool isConnected,
+    bool hasPasskey = true,
+  }) : _startConnected = isConnected,
+       _hasPasskey = hasPasskey;
 
   final bool _startConnected;
+
+  /// False models a wallet opened by its address.
+  final bool _hasPasskey;
 
   @override
   WalletConnectionState build() {
     if (_startConnected) {
-      return const WalletConnectionState(
+      return WalletConnectionState(
         isConnected: true,
         contractId: fixtureContractId,
-        credentialId: fixtureCredentialId,
+        credentialId: _hasPasskey ? fixtureCredentialId : null,
       );
     }
     return const WalletConnectionState.disconnected();

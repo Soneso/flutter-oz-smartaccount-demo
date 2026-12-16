@@ -30,7 +30,12 @@ import '../flows/context_rule_builder_types.dart'
 
 import '../flows/context_rule_flow.dart';
 import '../flows/signer_info.dart'
-    show Ed25519SignerIdentity, SignerInfo, isConnectedPasskeyOnly;
+    show
+        Ed25519SignerIdentity,
+        SignerInfo,
+        SigningPath,
+        needsPasskeyConnection,
+        signingPathFor;
 import '../navigation/routes.dart';
 import '../state/context_rule_flow_provider.dart';
 import '../state/demo_state.dart';
@@ -222,10 +227,21 @@ class _ContextRulesScreenState extends ConsumerState<ContextRulesScreen> {
       }
 
       final availableSigners = result.signers;
+      final path = signingPathFor(
+        availableSigners,
+        connectedCredentialId: ref.read(demoStateProvider).credentialId,
+      );
+      if (path == SigningPath.none) {
+        setState(() {
+          _errorMessage = needsPasskeyConnection('Removing a context rule');
+        });
+        _scrollToTop();
+        return;
+      }
 
       // If there is only the connected passkey (single-signer path), remove
       // directly without the picker.
-      if (isConnectedPasskeyOnly(availableSigners)) {
+      if (path == SigningPath.connectedPasskey) {
         await _executeRemoval(rule, const <OZSelectedSigner>[]);
         return;
       }

@@ -223,8 +223,10 @@ final class RejectionResult {
 /// Construct once per screen instance with the injected coordination client,
 /// the activity-log notifier, a [resolveContractCall] callback returning the
 /// single-signer submission adapter for the connected kit (or null when no
-/// wallet is connected), and a [resolveConnectedAccount] callback returning the
-/// C-address of the connected smart account (or null when disconnected). The
+/// wallet is connected), a [resolveConnectedAccount] callback returning the
+/// C-address of the connected smart account (or null when disconnected), and a
+/// [resolveConnectedCredential] callback returning the connected passkey's
+/// credential ID (or null without a passkey connection). The
 /// callbacks are resolved lazily on each call so a kit that becomes available
 /// after the flow is created is picked up without rebuilding the flow.
 final class ApprovalInboxFlow {
@@ -234,6 +236,7 @@ final class ApprovalInboxFlow {
     required ActivityLogNotifier activityLog,
     required ContractCallType? Function() resolveContractCall,
     required String? Function() resolveConnectedAccount,
+    required String? Function() resolveConnectedCredential,
     required Future<LoadAvailableSignersResult> Function(String target)
     loadSigners,
     required WebAuthnProvider? Function() resolvePasskeyProvider,
@@ -242,6 +245,7 @@ final class ApprovalInboxFlow {
        _activityLog = activityLog,
        _resolveContractCall = resolveContractCall,
        _resolveConnectedAccount = resolveConnectedAccount,
+       _resolveConnectedCredential = resolveConnectedCredential,
        _loadSigners = loadSigners,
        _resolvePasskeyProvider = resolvePasskeyProvider,
        _tokenDecimals = tokenDecimals;
@@ -250,6 +254,7 @@ final class ApprovalInboxFlow {
   final ActivityLogNotifier _activityLog;
   final ContractCallType? Function() _resolveContractCall;
   final String? Function() _resolveConnectedAccount;
+  final String? Function() _resolveConnectedCredential;
 
   /// Loads the account's signers and the requirement of the rule that
   /// authorizes a call to the given target contract.
@@ -277,6 +282,11 @@ final class ApprovalInboxFlow {
   /// Error shown when a connected wallet is required for an action.
   static const String _noWalletError =
       'No wallet connected. Connect a wallet to approve.';
+
+  /// Error shown when the wallet was opened by its address: the inbox signs
+  /// with the connected passkey only.
+  static const String noPasskeyError =
+      'Approving needs a connection with a passkey.';
 
   /// Error shown when an escalation targets a different account than the one
   /// the user is connected to.
@@ -420,7 +430,8 @@ final class ApprovalInboxFlow {
 
   /// Rebuilds and re-submits the agent's exact call, then reports the outcome.
   ///
-  /// Before submitting, guards in order: a wallet must be connected; the
+  /// Before submitting, guards in order: a wallet must be connected with a
+  /// passkey ([noPasskeyError] for a wallet opened by its address); the
   /// escalation must target the connected smart account ([_accountMismatchError]
   /// otherwise, BEFORE any passkey ceremony); the stored arguments must decode;
   /// and a fresh `GET /requests/{id}` must still report `pending` (a stale
@@ -457,6 +468,10 @@ final class ApprovalInboxFlow {
       final connectedAccount = _resolveConnectedAccount();
       if (connectedAccount == null) {
         return const ApprovalResult(success: false, error: _noWalletError);
+      }
+      if (_resolveConnectedCredential() == null) {
+        _activityLog.error(noPasskeyError);
+        return const ApprovalResult(success: false, error: noPasskeyError);
       }
       if (connectedAccount != request.smartAccount) {
         _activityLog.error(_accountMismatchError);

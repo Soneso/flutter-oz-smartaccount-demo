@@ -29,12 +29,16 @@ import '../flows/passkey_test_support.dart';
 Widget _wrap(
   ContextRuleFlow? flow, {
   bool isConnected = true,
+  bool hasPasskey = true,
   int? editRuleId,
 }) {
   return ProviderScope(
     overrides: [
       demoStateProvider.overrideWith(
-        () => _ConnectedDemoStateNotifier(isConnected: isConnected),
+        () => _ConnectedDemoStateNotifier(
+          isConnected: isConnected,
+          hasPasskey: hasPasskey,
+        ),
       ),
       activityLogProvider.overrideWith(ActivityLogNotifier.new),
       contextRuleFlowProvider.overrideWithValue(flow),
@@ -335,6 +339,47 @@ void main() {
         semantics.dispose();
       },
     );
+
+    testWidgets('a wallet opened by its address with an empty signer list '
+        'shows the passkey message and creates nothing', (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final mgr = MockContextRuleFlowManager()
+        ..rules = const []
+        ..addResult = const OZTransactionResult(success: true, hash: 'h');
+      await tester.pumpWidget(
+        _wrap(_makeFlow(manager: mgr), hasPasskey: false),
+      );
+      await tester.pump();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Rule Name'),
+        'TestRule',
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Stellar Address (G-address)'),
+        fixtureDelegatedAddress1,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add Delegated Signer'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Create Context Rule'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Select Signers'), findsNothing);
+      expect(
+        find.text('Creating a context rule needs a connection with a passkey.'),
+        findsOneWidget,
+      );
+      expect(mgr.addCallCount, 0);
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -1603,6 +1648,85 @@ void main() {
       );
     }
 
+    testWidgets('a wallet opened by its address stops the edit with the '
+        'passkey message once a step leaves no signer', (tester) async {
+      useTallSurface(tester);
+      // The v0.7.0 threshold deployment: the rule keeps it after its last
+      // signer goes, so the rule stays valid on chain and the authorizing
+      // rule (it has a policy) sets no signer requirement.
+      const threshold =
+          'CAZJ3UVRY3R3S5C5BH32GMYBRSN23N75ZEEXEOLXOUUAHDFIMVP4AXUC';
+      OZParsedContextRule rule(List<OZSmartAccountSigner> signers) =>
+          OZParsedContextRule(
+            id: 0,
+            contextType: const OZContextRuleTypeDefault(),
+            name: 'Default',
+            signers: signers,
+            signerIds: [for (var i = 0; i < signers.length; i++) i],
+            policies: const [threshold],
+            policyIds: const [8],
+            validUntil: 99999999,
+          );
+      final env = MockBuilderEnvironment()
+        ..contractDataValues[threshold] = XdrSCVal.forU32(1);
+      final mgr = MockContextRuleFlowManager()
+        ..rules = [rule([passkey('cred-a')])]
+        ..editResults['removeSigner'] = successResult()
+        ..editResults['updateValidUntil'] = successResult();
+      mgr.onEditOp = (op) {
+        if (op == 'removeSigner') mgr.rules = [rule(const [])];
+      };
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        manager: mgr,
+        environment: env,
+      );
+      deps.demoState.applyConnection(fixtureContractId, null);
+      await tester.pumpWidget(
+        _wrap(deps.flow, editRuleId: 0, hasPasskey: false),
+      );
+      await tester.pumpAndSettle();
+      // Remove the last signer and move the expiry to one day from now.
+      await tester.tap(find.byTooltip('Remove signer').first);
+      await tester.pumpAndSettle();
+      final expiry = find.widgetWithText(CheckboxListTile, 'Set Expiry');
+      await tester.ensureVisible(expiry);
+      if (tester.widget<CheckboxListTile>(expiry).value != true) {
+        await tester.tap(expiry);
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('Time from now'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('1 day').last);
+      await tester.pumpAndSettle();
+
+      await apply(tester);
+      expect(find.text('Select Signers'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SignerPickerSheet),
+          matching: find.byType(Checkbox),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text('Confirm (1 selected)'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      expect(mgr.editCalls.map((c) => c.op), ['removeSigner']);
+      expect(
+        find.text('1 of 2 operation(s) completed', skipOffstage: false),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'Editing a context rule needs a connection with a passkey.',
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+    });
+
     testWidgets(
       'an edit of a rule that does not authorize it opens the picker once',
       (tester) async {
@@ -1718,18 +1842,24 @@ void main() {
 // ---------------------------------------------------------------------------
 
 final class _ConnectedDemoStateNotifier extends DemoStateNotifier {
-  _ConnectedDemoStateNotifier({required bool isConnected})
-    : _startConnected = isConnected;
+  _ConnectedDemoStateNotifier({
+    required bool isConnected,
+    bool hasPasskey = true,
+  }) : _startConnected = isConnected,
+       _hasPasskey = hasPasskey;
 
   final bool _startConnected;
+
+  /// False models a wallet opened by its address.
+  final bool _hasPasskey;
 
   @override
   WalletConnectionState build() {
     if (_startConnected) {
-      return const WalletConnectionState(
+      return WalletConnectionState(
         isConnected: true,
         contractId: fixtureContractId,
-        credentialId: fixtureCredentialId,
+        credentialId: _hasPasskey ? fixtureCredentialId : null,
       );
     }
     return const WalletConnectionState.disconnected();

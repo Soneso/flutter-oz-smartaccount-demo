@@ -6,6 +6,8 @@
 /// - Validation: field errors shown; Transfer button disabled.
 /// - Single-signer transfer: success shows result card; cancellation shows
 ///   inline error.
+/// - A wallet opened by its address: every signer list opens the picker and
+///   an empty list ends the transfer with the passkey message.
 /// - Result card: New Transfer resets form; Go to Main Screen pops.
 /// - Screens-never-call-SDK: asserts that the screen never references kit
 ///   managers directly (enforced via type mismatch at compile time).
@@ -23,6 +25,7 @@ import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
 import 'package:smart_account_demo/state/main_screen_flow_provider.dart';
 import 'package:smart_account_demo/widgets/loading_button.dart';
+import 'package:smart_account_demo/widgets/signer_picker_sheet.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import '../flows/transfer_test_support.dart';
@@ -80,7 +83,11 @@ class _NoOpMainScreenFlow extends MainScreenFlow {
 }
 
 /// Wraps [TransferScreen] with an injected flow in a testable navigator.
-Widget _wrapWithFlow(TransferFlow? flow, {bool isConnected = true}) {
+Widget _wrapWithFlow(
+  TransferFlow? flow, {
+  bool isConnected = true,
+  bool hasPasskey = true,
+}) {
   return ProviderScope(
     overrides: [
       demoStateProvider.overrideWith(() {
@@ -89,7 +96,7 @@ Widget _wrapWithFlow(TransferFlow? flow, {bool isConnected = true}) {
           Future.microtask(() {
             notifier.applyConnection(
               TransferFixtures.defaultContractId,
-              TransferFixtures.defaultCredentialId,
+              hasPasskey ? TransferFixtures.defaultCredentialId : null,
             );
             notifier.updateXlmBalance('99.5');
           });
@@ -423,6 +430,109 @@ void main() {
       expect(find.text('Select Signers'), findsOneWidget);
       // Both delegated signers listed; each row exposes a single Checkbox.
       expect(find.byType(Checkbox), findsNWidgets(2));
+    });
+  });
+
+  group('TransferScreen: wallet opened by its address', () {
+    Future<TransferFlowTestDeps> submitHeadless(
+      WidgetTester tester,
+      List<OZParsedContextRule> rules,
+    ) async {
+      tester.view.physicalSize = const Size(1200, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final deps = TransferFixtures.makeFlowWithDeps(
+        contextRuleManager: MockContextRuleManager()..rules = rules,
+      );
+      deps.multiSignerManager.result = TransferFixtures.successResult();
+      deps.demoState.applyConnection(TransferFixtures.defaultContractId, null);
+      await tester.pumpWidget(_wrapWithFlow(deps.flow, hasPasskey: false));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.enterText(
+        find.byType(TextField).first,
+        TransferFixtures.defaultRecipient,
+      );
+      await tester.enterText(find.byType(TextField).at(1), '5.0');
+      await tester.pump();
+      await tester.tap(find.text('Transfer').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      return deps;
+    }
+
+    OZParsedContextRule rule(List<OZSmartAccountSigner> signers) =>
+        OZParsedContextRule(
+          id: 0,
+          contextType: const OZContextRuleTypeDefault(),
+          name: 'Default',
+          signers: signers,
+          signerIds: [for (var i = 0; i < signers.length; i++) i],
+          policies: const [],
+          policyIds: const [],
+        );
+
+    /// Selects every signer in the open picker and confirms it.
+    Future<void> confirmAll(WidgetTester tester, int count) async {
+      // Let the sheet finish sliding in so its confirm button is on screen.
+      await tester.pump(const Duration(milliseconds: 600));
+      final boxes = find.descendant(
+        of: find.byType(SignerPickerSheet),
+        matching: find.byType(Checkbox),
+      );
+      for (var i = 0; i < count; i++) {
+        await tester.tap(boxes.at(i));
+        await tester.pump();
+      }
+      await tester.tap(find.text('Confirm ($count selected)'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    testWidgets('a one-signer list opens the picker and hands its passkey '
+        'to the multi-signer transfer', (tester) async {
+      final deps = await submitHeadless(tester, [
+        rule([TransferFixtures.connectedPasskey]),
+      ]);
+
+      expect(find.text('Select Signers'), findsOneWidget);
+      await confirmAll(tester, 1);
+
+      expect(deps.transactionOps.callCount, 0);
+      expect(deps.multiSignerManager.callCount, 1);
+      final signers = deps.multiSignerManager.lastSelectedSigners!;
+      expect(signers, hasLength(1));
+      expect(
+        (signers.single as OZSelectedSignerPasskey).credentialIdBytes,
+        isNotNull,
+      );
+    });
+
+    testWidgets('a several-signer list opens the picker and hands every '
+        'chosen signer to the multi-signer transfer', (tester) async {
+      final deps = await submitHeadless(tester, [
+        TransferFixtures.defaultRuleWithTwoPasskeys(),
+      ]);
+
+      expect(find.text('Select Signers'), findsOneWidget);
+      await confirmAll(tester, 2);
+
+      expect(deps.transactionOps.callCount, 0);
+      expect(deps.multiSignerManager.callCount, 1);
+      expect(deps.multiSignerManager.lastSelectedSigners, hasLength(2));
+    });
+
+    testWidgets('an empty list ends the transfer with the passkey message '
+        'and submits nothing', (tester) async {
+      final deps = await submitHeadless(tester, const []);
+
+      expect(find.text('Select Signers'), findsNothing);
+      expect(
+        find.text('Transferring needs a connection with a passkey.'),
+        findsOneWidget,
+      );
+      expect(deps.transactionOps.callCount, 0);
+      expect(deps.multiSignerManager.callCount, 0);
     });
   });
 

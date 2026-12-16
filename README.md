@@ -18,11 +18,10 @@ Collects a username, registers a passkey with the platform's WebAuthn provider, 
 
 ### 3. Wallet Connection
 
-Every passkey connect checks that the wallet runs an accepted build (OpenZeppelin stellar-contracts v0.8.0 or v0.7.0; other wallets do not connect) and that a rule still holds the passkey, using this device's record or verifying the wallet's creation history. A record on this device is the approval the app stores when a passkey creates or connects to its wallet here, or after Confirm on this device. Four connection strategies:
-- **Auto Connect** -- restores a saved session if one exists, otherwise authenticates with a passkey and connects its wallet.
-- **Connect via Indexer** -- authenticates with a passkey first, then connects its wallet under the same rules.
-- **Connect with Address** -- connects a passkey to the contract address you enter. It does not recover a passkey added on another device: connect with a passkey that has a record here, then use Confirm on this device in Account Signers.
-- **Retry Pending Deployment** -- deploys credentials from Pending Deployments where the passkey was registered but on-chain deployment did not complete; a confirmed wallet is connected even if subsequent funding fails.
+At start the app restores the saved session without a passkey prompt; Create Wallet and Connect Wallet wait until the restore ends. After Disconnect the next start opens without a wallet. Every passkey connect checks that the wallet runs an accepted build (OpenZeppelin stellar-contracts v0.8.0 or v0.7.0; other wallets do not connect) and that a rule still holds the passkey, using this device's record or verifying the wallet's creation history. A record on this device is the approval the app stores when a passkey creates or connects to its wallet here, or after Confirm on this device. The Connect Wallet screen offers:
+- **Connect with Passkey** -- choose a passkey; it opens the wallet the passkey created, or the wallet this device approved it for.
+- **Open Wallet by Address** -- opens the wallet at the contract address you enter without a passkey. The app checks only that the address runs an accepted build, so check the address yourself. Every signing action asks which signers sign; approving inbox requests needs a connection with a passkey.
+- **Pending Deployments** -- deploys credentials where the passkey was registered but on-chain deployment did not complete; a confirmed wallet is connected even if subsequent funding fails.
 
 ### 4. Transfer
 

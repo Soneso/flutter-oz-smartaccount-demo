@@ -54,7 +54,10 @@ import 'signer_info.dart'
         loadSignerRequirement,
         LoadAvailableSignersResult,
         SignerInfo,
-        SignerRequirement;
+        SignerRequirement,
+        SigningPath,
+        needsPasskeyConnection,
+        signingPathFor;
 import 'transfer_flow.dart' show TransferFlow;
 
 export 'context_rule_edit_types.dart';
@@ -935,6 +938,21 @@ final class ContextRuleFlow with MultiSignerRegistrar {
           rawError:
               '${signers.error!.message} Edit the rule again to apply the '
               'remaining changes.',
+          hashes: hashes,
+        );
+      }
+      // An earlier step can remove the last signer; without a connected
+      // passkey nothing can sign the remaining steps.
+      final path = signingPathFor(
+        signers.signers,
+        connectedCredentialId: _demoState.currentState.credentialId,
+      );
+      if (path == SigningPath.none) {
+        return _editFailure(
+          completedOps: completed,
+          totalOps: totalOps,
+          failedStep: stepName,
+          rawError: needsPasskeyConnection('Editing a context rule'),
           hashes: hashes,
         );
       }

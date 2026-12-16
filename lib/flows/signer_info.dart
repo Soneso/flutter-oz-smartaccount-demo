@@ -161,16 +161,44 @@ List<SignerInfo> extractSignerInfos(
   return signers;
 }
 
-/// True when [signers] is empty or holds only the connected passkey, so the
-/// connected passkey can sign without the signer picker. A single delegated
-/// or Ed25519 signer goes through the picker, where the user pairs the wallet
-/// or enters the secret key.
-bool isConnectedPasskeyOnly(List<SignerInfo> signers) {
-  if (signers.isEmpty) return true;
-  if (signers.length != 1) return false;
-  final signer = signers.single;
-  return signer.kind == SignerKind.passkey && signer.isConnectedCredential;
+/// How an action signs, from [signingPathFor].
+enum SigningPath {
+  /// The connected passkey signs alone, without the signer picker.
+  connectedPasskey,
+
+  /// The user chooses the signers in the signer picker.
+  picker,
+
+  /// Nothing can sign: no passkey is connected and [signers] is empty.
+  none,
 }
+
+/// Returns how an action signs with [signers] while [connectedCredentialId]
+/// is the connected passkey, null for a wallet opened by its address.
+///
+/// The connected passkey signs alone when [signers] is empty or holds only
+/// that passkey. A single delegated or Ed25519 signer goes through the
+/// picker, where the user pairs the wallet or enters the secret key. Without
+/// a connected passkey every signer is chosen in the picker.
+SigningPath signingPathFor(
+  List<SignerInfo> signers, {
+  required String? connectedCredentialId,
+}) {
+  if (connectedCredentialId == null) {
+    return signers.isEmpty ? SigningPath.none : SigningPath.picker;
+  }
+  if (signers.isEmpty) return SigningPath.connectedPasskey;
+  if (signers.length != 1) return SigningPath.picker;
+  final signer = signers.single;
+  return signer.kind == SignerKind.passkey && signer.isConnectedCredential
+      ? SigningPath.connectedPasskey
+      : SigningPath.picker;
+}
+
+/// The message for an [action] that cannot sign without a connected passkey,
+/// such as "Transferring".
+String needsPasskeyConnection(String action) =>
+    '$action needs a connection with a passkey.';
 
 // ---------------------------------------------------------------------------
 // SignerRequirement: signers a policy-free authorizing rule needs

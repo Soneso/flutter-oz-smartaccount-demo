@@ -35,8 +35,11 @@ import '../widgets/wallet_status_card.dart';
 /// navigation to all primary features.
 ///
 /// Kit initialisation:
-/// [MainScreenFlow.initializeKit] is called from [State.initState]. The flow
-/// guards re-entrancy internally so re-mounts do not build a second kit.
+/// [MainScreenFlow.initializeKit] is called from [State.initState], followed by
+/// [MainScreenFlow.restoreSession]. The flow guards re-entrancy internally so
+/// re-mounts neither build a second kit nor restore again. Create Wallet and
+/// Connect Wallet are disabled from the first frame until kit start and
+/// restore have ended.
 ///
 /// Pull-to-refresh:
 /// When a wallet is connected, pulling down the scroll view calls
@@ -67,6 +70,16 @@ class _MainScreenState extends ConsumerState<MainScreen> {
   /// How often the bell badge is refreshed while the main screen is mounted.
   static const Duration _badgeRefreshInterval = Duration(seconds: 5);
 
+  /// False from the first frame until kit start and session restore have
+  /// ended, also when the kit start failed.
+  bool _startupSettled = false;
+
+  /// Whether Create Wallet and Connect Wallet may start now. Their callbacks
+  /// ask at tap time, because a frame built before a restore began still
+  /// holds enabled callbacks.
+  bool get _canStartWallet =>
+      _startupSettled && !ref.read(demoStateProvider).isRestoringSession;
+
   @override
   void initState() {
     super.initState();
@@ -80,8 +93,11 @@ class _MainScreenState extends ConsumerState<MainScreen> {
     // the first frame is committed before any state mutation can happen.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _flow.initializeKit().then((_) {
-        if (mounted) _flow.refreshBalances();
+      _flow.initializeKit().then((_) async {
+        await _flow.restoreSession();
+        if (!mounted) return;
+        setState(() => _startupSettled = true);
+        await _flow.refreshBalances();
       });
       // Load the pending-escalation count immediately so the inbox bell badge
       // is populated on the first frame; the periodic timer started below keeps
@@ -185,7 +201,10 @@ class _MainScreenState extends ConsumerState<MainScreen> {
 
   List<Widget> _buildBody(BuildContext context, WalletConnectionState state) {
     if (!state.isConnected) {
-      return _buildNotConnectedBranch(context);
+      return _buildNotConnectedBranch(
+        context,
+        restoring: !_startupSettled || state.isRestoringSession,
+      );
     }
 
     return [
@@ -201,7 +220,10 @@ class _MainScreenState extends ConsumerState<MainScreen> {
     ];
   }
 
-  List<Widget> _buildNotConnectedBranch(BuildContext context) {
+  List<Widget> _buildNotConnectedBranch(
+    BuildContext context, {
+    required bool restoring,
+  }) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
@@ -222,7 +244,11 @@ class _MainScreenState extends ConsumerState<MainScreen> {
       SizedBox(
         width: double.infinity,
         child: FilledButton.icon(
-          onPressed: () => context.push(AppRoutes.walletCreation),
+          onPressed: restoring
+              ? null
+              : () {
+                  if (_canStartWallet) context.push(AppRoutes.walletCreation);
+                },
           icon: const Icon(Icons.add_circle_outline),
           label: const Text('Create Wallet'),
         ),
@@ -231,7 +257,13 @@ class _MainScreenState extends ConsumerState<MainScreen> {
       SizedBox(
         width: double.infinity,
         child: OutlinedButton.icon(
-          onPressed: () => context.push(AppRoutes.walletConnection),
+          onPressed: restoring
+              ? null
+              : () {
+                  if (_canStartWallet) {
+                    context.push(AppRoutes.walletConnection);
+                  }
+                },
           icon: const Icon(Icons.link),
           label: const Text('Connect Wallet'),
         ),

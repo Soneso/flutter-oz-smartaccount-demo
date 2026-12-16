@@ -1,7 +1,7 @@
 /// Modal bottom sheet for selecting one contract from an ambiguous list.
 ///
-/// Shown when [WalletConnectionFlow.connectViaIndexer] or
-/// [WalletConnectionFlow.autoConnect] returns [ConnectionResultAmbiguous].
+/// Shown when [WalletConnectionFlow.connectWithPasskey] returns
+/// [ConnectionResultAmbiguous].
 /// The user selects one candidate contract address and taps "Connect".
 library;
 

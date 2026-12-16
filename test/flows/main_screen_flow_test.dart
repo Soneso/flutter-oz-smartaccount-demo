@@ -5,6 +5,8 @@
 ///   set + error log entry) and idempotency guard.
 /// - [refreshBalances] covers guard conditions: disconnected state exits early,
 ///   nil kit exits early. Live network is NOT required.
+/// - [restoreSession] restores silently, logs the outcome, disables the
+///   entries while it runs, and runs once.
 /// - [disconnect] verifies all state is cleared and a log entry is added.
 /// - [describeKitEvent] maps each [OZSmartAccountEvent] type to the expected
 ///   [LogLevel] and message pattern.
@@ -13,6 +15,7 @@
 ///   absolute path so the guard cannot pass vacuously on a missing directory.
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -21,6 +24,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/flows/main_screen_flow.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
+import 'package:smart_account_demo/util/error_utils.dart';
+import 'package:smart_account_demo/util/format_utils.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 // ---------------------------------------------------------------------------
@@ -149,6 +154,131 @@ void main() {
       );
       // The kit reference must be unchanged.
       expect(demoState.kit, same(existingKit));
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // restoreSession
+  // -------------------------------------------------------------------------
+
+  group('MainScreenFlow.restoreSession', () {
+    const contractId =
+        'CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF';
+    const credId = 'cred-restored';
+
+    test('a saved session connects without a prompt, logs "Restored from '
+        'saved session", and clears the restoring flag', () async {
+      final (container, demoState, activityLog) = makeTestSetup();
+      var kit = (contractId: null as String?, credentialId: null as String?);
+      final options = <OZConnectWalletOptions>[];
+      final gate = Completer<void>();
+      final flow = MainScreenFlow(
+        demoState: demoState,
+        activityLog: activityLog,
+        readConnection: () => kit,
+        connectWallet: (o) async {
+          options.add(o);
+          await gate.future;
+          kit = (contractId: contractId, credentialId: credId);
+          return const OZConnectWalletConnected(
+            credentialId: credId,
+            contractId: contractId,
+            restoredFromSession: true,
+          );
+        },
+      );
+
+      final restore = flow.restoreSession();
+      expect(demoState.currentState.isRestoringSession, isTrue);
+      gate.complete();
+      await restore;
+
+      expect(options, hasLength(1));
+      expect(options.single.prompt, isFalse);
+      expect(options.single.fresh, isFalse);
+      expect(options.single.credentialId, isNull);
+      expect(options.single.contractId, isNull);
+      expect(demoState.currentState.isRestoringSession, isFalse);
+      expect(demoState.currentState.contractId, contractId);
+      expect(demoState.currentState.credentialId, credId);
+      expect(
+        container.read(activityLogProvider).map((e) => e.message),
+        ['Restored from saved session'],
+      );
+    });
+
+    test('no saved session stays disconnected and logs nothing', () async {
+      final (container, demoState, activityLog) = makeTestSetup();
+      final flow = MainScreenFlow(
+        demoState: demoState,
+        activityLog: activityLog,
+        readConnection: () => (contractId: null, credentialId: null),
+        connectWallet: (_) async => null,
+      );
+
+      await flow.restoreSession();
+
+      expect(demoState.currentState.isConnected, isFalse);
+      expect(demoState.currentState.isRestoringSession, isFalse);
+      expect(container.read(activityLogProvider), isEmpty);
+    });
+
+    test('an error logs one line with the reason and stays disconnected', () async {
+      final (container, demoState, activityLog) = makeTestSetup();
+      final flow = MainScreenFlow(
+        demoState: demoState,
+        activityLog: activityLog,
+        readConnection: () => (contractId: null, credentialId: null),
+        connectWallet: (_) async =>
+            throw const DemoError(
+              message: 'Storage unavailable.',
+              category: DemoErrorCategory.unexpected,
+            ),
+      );
+
+      await flow.restoreSession();
+
+      expect(demoState.currentState.isConnected, isFalse);
+      expect(demoState.currentState.isRestoringSession, isFalse);
+      final entries = container.read(activityLogProvider);
+      expect(entries, hasLength(1));
+      expect(entries.single.level, LogLevel.error);
+      expect(
+        entries.single.message,
+        'Session restore failed: Storage unavailable.',
+      );
+    });
+
+    test('runs once per flow and holds the connection lock', () async {
+      final (_, demoState, activityLog) = makeTestSetup();
+      var calls = 0;
+      final gate = Completer<void>();
+      final flow = MainScreenFlow(
+        demoState: demoState,
+        activityLog: activityLog,
+        readConnection: () => (contractId: null, credentialId: null),
+        connectWallet: (_) async {
+          calls++;
+          await gate.future;
+          return null;
+        },
+      );
+
+      final restore = flow.restoreSession();
+      var lockEntered = false;
+      final locked = demoState.runConnectionFlow(() async {
+        lockEntered = true;
+      });
+      await Future<void>.microtask(() {});
+      expect(lockEntered, isFalse);
+
+      gate.complete();
+      await restore;
+      await locked;
+      expect(lockEntered, isTrue);
+
+      await flow.restoreSession();
+      expect(calls, 1);
     });
   });
 
@@ -414,6 +544,17 @@ void main() {
       expect(level, LogLevel.success);
       expect(message.toLowerCase(), contains('connected'));
       expect(message, contains('cred:'));
+    });
+
+    test('HeadlessConnected → info level naming the address', () {
+      const contractId =
+          'CDUMMYCONTRACTADDRESS123456789012345678901234567890ABCDEF';
+      const event = OZSmartAccountEventHeadlessConnected(
+        contractId: contractId,
+      );
+      final (level, message) = MainScreenFlow.describeKitEvent(event);
+      expect(level, LogLevel.info);
+      expect(message, 'Connected headlessly to ${truncateAddress(contractId)}');
     });
 
     test('WalletDisconnected → info level', () {

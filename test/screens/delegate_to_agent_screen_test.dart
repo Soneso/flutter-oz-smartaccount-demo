@@ -46,11 +46,18 @@ void _useTallSurface(WidgetTester tester) {
   addTearDown(tester.view.resetDevicePixelRatio);
 }
 
-Widget _wrap(DelegateToAgentFlow? flow, {bool isConnected = true}) {
+Widget _wrap(
+  DelegateToAgentFlow? flow, {
+  bool isConnected = true,
+  bool hasPasskey = true,
+}) {
   return ProviderScope(
     overrides: [
       demoStateProvider.overrideWith(
-        () => _ConnectedDemoStateNotifier(isConnected: isConnected),
+        () => _ConnectedDemoStateNotifier(
+          isConnected: isConnected,
+          hasPasskey: hasPasskey,
+        ),
       ),
       activityLogProvider.overrideWith(ActivityLogNotifier.new),
     ],
@@ -175,10 +182,13 @@ void main() {
 
     Future<void> submit(
       WidgetTester tester,
-      MockContextRuleFlowManager manager,
-    ) async {
+      MockContextRuleFlowManager manager, {
+      bool hasPasskey = true,
+    }) async {
       _useTallSurface(tester);
-      await tester.pumpWidget(_wrap(_makeFlow(manager)));
+      await tester.pumpWidget(
+        _wrap(_makeFlow(manager), hasPasskey: hasPasskey),
+      );
       await tester.pump();
       await tester.enterText(
         find.widgetWithText(TextField, 'Agent Ed25519 Public Key (hex)'),
@@ -223,6 +233,21 @@ void main() {
         expect(manager.addCallCount, 0);
       },
     );
+
+    testWidgets('a wallet opened by its address with an empty signer list '
+        'shows the passkey message and submits nothing', (tester) async {
+      final manager = MockContextRuleFlowManager()..rules = const [];
+
+      await submit(tester, manager, hasPasskey: false);
+
+      expect(find.text('Select Signers'), findsNothing);
+      expect(
+        find.text('Delegating to an agent needs a connection with a passkey.'),
+        findsOneWidget,
+      );
+      expect(manager.addCallCount, 0);
+      expect(limitField(tester).enabled, isTrue);
+    });
 
     testWidgets('a pending signer load holds the delegation', (tester) async {
       final manager = MockContextRuleFlowManager()
@@ -271,18 +296,24 @@ void main() {
 /// A [DemoStateNotifier] that begins connected so the screen shows the
 /// form branch without a real wallet connection.
 final class _ConnectedDemoStateNotifier extends DemoStateNotifier {
-  _ConnectedDemoStateNotifier({required bool isConnected})
-    : _startConnected = isConnected;
+  _ConnectedDemoStateNotifier({
+    required bool isConnected,
+    bool hasPasskey = true,
+  }) : _startConnected = isConnected,
+       _hasPasskey = hasPasskey;
 
   final bool _startConnected;
+
+  /// False models a wallet opened by its address.
+  final bool _hasPasskey;
 
   @override
   WalletConnectionState build() {
     if (_startConnected) {
-      return const WalletConnectionState(
+      return WalletConnectionState(
         isConnected: true,
         contractId: fixtureContractId,
-        credentialId: fixtureCredentialId,
+        credentialId: _hasPasskey ? fixtureCredentialId : null,
       );
     }
     return const WalletConnectionState.disconnected();

@@ -22,6 +22,9 @@
 /// - [refreshBalances]: cancellation ([WebAuthnCancelled]) propagates while
 ///   other refresh errors are caught and logged; stale balance labels remain
 ///   visible while the error is shown in the log.
+/// - [restoreSession]: reconnects the saved session without a passkey
+///   prompt; an error goes to the activity log and leaves the app
+///   disconnected.
 /// - [disconnect]: calls SDK disconnect under the shared connection lock and
 ///   reconciles [DemoStateNotifier] with the kit's actual connection state.
 ///   Logs "Wallet disconnected." only after a normal completion whose
@@ -35,6 +38,7 @@ import '../config/demo_config.dart' as config;
 import '../state/activity_log_state.dart';
 import '../state/demo_state.dart';
 import '../token/demo_token_service.dart';
+import '../util/error_utils.dart';
 import '../util/format_utils.dart';
 import '../util/sac_balance_fetcher.dart';
 import '../wallet/demo_ed25519_adapter.dart';
@@ -62,6 +66,10 @@ typedef DeployPendingCall =
 
 /// Function signature for disconnecting the kit session.
 typedef DisconnectCall = Future<void> Function();
+
+/// Function signature for connecting a wallet via the SDK.
+typedef ConnectWalletCall =
+    Future<OZConnectWalletResult?> Function(OZConnectWalletOptions options);
 
 /// Builds the demo's [OZSmartAccountConfig] with explicit accepted builds and
 /// auth-digest mappings while preserving the upgraded-auth compatibility flags.
@@ -141,6 +149,7 @@ class MainScreenFlow {
     BalanceFetcher? fetchBalance,
     DeployPendingCall? deployPending,
     DisconnectCall? disconnectKit,
+    ConnectWalletCall? connectWallet,
     KitConnectionReader? readConnection,
   }) : _demoState = demoState,
        _activityLog = activityLog,
@@ -148,6 +157,7 @@ class MainScreenFlow {
        _customFetchBalance = fetchBalance,
        _deployPending = deployPending,
        _disconnectKit = disconnectKit,
+       _connectWallet = connectWallet,
        _readConnection = readConnection ?? demoState.readKitConnection;
 
   final DemoStateNotifier _demoState;
@@ -163,6 +173,7 @@ class MainScreenFlow {
   final BalanceFetcher? _customFetchBalance;
   final DeployPendingCall? _deployPending;
   final DisconnectCall? _disconnectKit;
+  final ConnectWalletCall? _connectWallet;
   final KitConnectionReader _readConnection;
 
   /// Exposes the injected token service so other flows can share the same
@@ -177,6 +188,10 @@ class MainScreenFlow {
   /// Prevents a second call (e.g. from a re-mount after a hot reload) from
   /// constructing a duplicate kit or racing against an in-flight init.
   bool _isInitializing = false;
+
+  /// True once [restoreSession] has started, so a remounted main screen does
+  /// not restore again.
+  bool _restoreStarted = false;
 
   // -------------------------------------------------------------------------
   // Kit initialisation
@@ -259,6 +274,50 @@ class MainScreenFlow {
   }
 
   // -------------------------------------------------------------------------
+  // Session restore
+  // -------------------------------------------------------------------------
+
+  /// Reconnects the saved session once per app run, without a passkey prompt.
+  ///
+  /// Runs under [DemoStateNotifier.runConnectionFlow] and reconciles
+  /// [DemoStateNotifier] with the kit's live connection.
+  /// [WalletConnectionState.isRestoringSession] is true from the call until
+  /// the restore ends. A restored wallet logs "Restored from saved session";
+  /// no saved session logs nothing; an error logs one line with the reason
+  /// and leaves the app disconnected. Does nothing without a kit.
+  Future<void> restoreSession() async {
+    if (_restoreStarted) return;
+    final customConnect = _connectWallet;
+    final kit = _demoState.kit;
+    if (customConnect == null && kit == null) return;
+    _restoreStarted = true;
+    _demoState.setRestoringSession(true);
+    try {
+      await _demoState.runConnectionFlow(() async {
+        try {
+          final result = await reconcileConnection(
+            demoState: _demoState,
+            readConnection: _readConnection,
+            // Default options: restore only, never a passkey prompt.
+            block: () => customConnect != null
+                ? customConnect(const OZConnectWalletOptions())
+                : kit!.walletOperations.connectWallet(),
+          );
+          if (result is OZConnectWalletConnected) {
+            _activityLog.success('Restored from saved session');
+          }
+        } catch (e) {
+          _activityLog.error(
+            'Session restore failed: ${classifyError(e).message}',
+          );
+        }
+      });
+    } finally {
+      _demoState.setRestoringSession(false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Balance refresh
   // -------------------------------------------------------------------------
 
@@ -276,11 +335,18 @@ class MainScreenFlow {
   /// Cancellation ([WebAuthnCancelled]) propagates to the caller, while other
   /// refresh errors are caught and logged to the activity log at error level.
   /// Stale balance labels remain visible.
+  ///
+  /// The refresh may run outside the connection lock, so a balance that
+  /// arrives after the connection changed (disconnect, another wallet) is
+  /// dropped and the refresh ends.
   Future<void> refreshBalances() async {
     final state = _demoState.currentState;
     if (!state.isConnected) return;
     final contractId = state.contractId;
     if (contractId == null) return;
+    final scope = state.connectionScope;
+    bool connectionChanged() =>
+        _demoState.currentState.connectionScope != scope;
     final fetcher = _customFetchBalance;
     if (_demoState.kit == null && fetcher == null) return;
     final fetchBalance = fetcher ?? SACBalanceFetcher.fetchBalance;
@@ -293,6 +359,7 @@ class MainScreenFlow {
         account: contractId,
         rpcUrl: config.rpcUrl,
       );
+      if (connectionChanged()) return;
       _demoState.updateXlmBalance(formatStroopsBigIntAsXlm(xlm));
     } on WebAuthnCancelled {
       rethrow;
@@ -308,6 +375,7 @@ class MainScreenFlow {
           account: contractId,
           rpcUrl: config.rpcUrl,
         );
+        if (connectionChanged()) return;
         _demoState.updateDemoTokenBalance(formatStroopsBigIntAsXlm(demo));
       } on WebAuthnCancelled {
         rethrow;
@@ -525,6 +593,12 @@ class MainScreenFlow {
         LogLevel.success,
         'Wallet connected: ${truncateAddress(event.contractId)} '
             '(cred: $safeCredId)',
+      );
+    }
+    if (event is OZSmartAccountEventHeadlessConnected) {
+      return (
+        LogLevel.info,
+        'Connected headlessly to ${truncateAddress(event.contractId)}',
       );
     }
     if (event is OZSmartAccountEventWalletDisconnected) {

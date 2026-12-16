@@ -1,15 +1,17 @@
 /// Tests for [WalletConnectionFlow] and [reconcileConnection].
 ///
 /// Covers:
-/// - Auto / indexer / address / finalize connect + kit reconciliation on
-///   success, null, ambiguous, refused code (2005), and cancellation.
+/// - Passkey / finalize connect + kit reconciliation on success, null,
+///   ambiguous, refused code (2005), and cancellation.
+/// - Open by address: headless state, the one log line naming the address,
+///   and a refused address.
 /// - Retry pending deployment: ordinary success with progress + provisioning,
 ///   confirmed later failure, unconfirmed failure preserving older wallet,
 ///   wrong-credential failure, and WebAuthnCancelled identity/stack propagation
 ///   (before/after fake confirmation, during balance refresh, and during mint).
-/// - Shared connection-flow lock serialization across autoConnect,
-///   connectViaIndexer, connectWithAddress, finalizeAmbiguous,
-///   retryPendingDeploy, and disconnect.
+/// - Shared connection-flow lock serialization across connectWithPasskey,
+///   openWalletByAddress, finalizeAmbiguous, retryPendingDeploy, and
+///   disconnect.
 library;
 
 import 'dart:async';
@@ -21,8 +23,10 @@ import 'package:smart_account_demo/flows/connection_lifecycle.dart';
 import 'package:smart_account_demo/flows/wallet_connection_flow.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
+import 'package:smart_account_demo/util/format_utils.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
+import 'context_rule_test_support.dart' show MockWebAuthnProvider;
 import 'wallet_connection_test_support.dart';
 import 'wallet_creation_test_support.dart'
     show MockDemoTokenService, WalletCreationFixtures;
@@ -75,10 +79,10 @@ void main() {
   });
 
   // ---------------------------------------------------------------------------
-  // Path A: autoConnect
+  // connectWithPasskey
   // ---------------------------------------------------------------------------
 
-  group('WalletConnectionFlow: autoConnect', () {
+  group('WalletConnectionFlow: connectWithPasskey', () {
     test(
       'session restore returns ConnectionResultConnected, state reconciled',
       () async {
@@ -87,7 +91,7 @@ void main() {
           restoredFromSession: true,
         );
 
-        final result = await deps.flow.autoConnect();
+        final result = await deps.flow.connectWithPasskey();
 
         expect(result, isA<ConnectionResultConnected>());
         final connected = result! as ConnectionResultConnected;
@@ -101,7 +105,7 @@ void main() {
     );
 
     test(
-      'auto connect with no-result returns null and reconciles cleared session',
+      'no-result returns null and reconciles cleared session',
       () async {
         final deps = WalletConnectionFixtures.makeFlow();
         // Previously connected wallet; restore drops a refused session and
@@ -117,7 +121,7 @@ void main() {
         deps.walletOps.clearConnectionOnConnect = true;
         deps.walletOps.connectResult = null;
 
-        final result = await deps.flow.autoConnect();
+        final result = await deps.flow.connectWithPasskey();
 
         expect(result, isNull);
         expect(deps.state.isConnected, isFalse);
@@ -125,7 +129,7 @@ void main() {
       },
     );
 
-    test('auto connect with Ambiguous returns ConnectionResultAmbiguous and '
+    test('Ambiguous returns ConnectionResultAmbiguous and '
         'reconciles cleared refused session', () async {
       final deps = WalletConnectionFixtures.makeFlow();
       deps.kitConnection.setConnected(
@@ -139,7 +143,7 @@ void main() {
       deps.walletOps.clearConnectionOnConnect = true;
       deps.walletOps.connectResult = WalletConnectionFixtures.ambiguousResult();
 
-      final result = await deps.flow.autoConnect();
+      final result = await deps.flow.connectWithPasskey();
 
       expect(result, isA<ConnectionResultAmbiguous>());
       final ambiguous = result! as ConnectionResultAmbiguous;
@@ -172,7 +176,7 @@ void main() {
         );
 
         await expectLater(
-          deps.flow.autoConnect(),
+          deps.flow.connectWithPasskey(),
           throwsA(isA<SmartAccountWalletCodeNotAccepted>()),
         );
         expect(deps.state.isConnected, isFalse);
@@ -187,7 +191,7 @@ void main() {
         deps.walletOps.connectError = makeCancelledError();
 
         await expectLater(
-          deps.flow.autoConnect(),
+          deps.flow.connectWithPasskey(),
           throwsA(isA<WebAuthnCancelled>()),
         );
         expect(deps.state.isConnected, isFalse);
@@ -199,7 +203,7 @@ void main() {
       deps.walletOps.connectError = makeCancelledError();
 
       try {
-        await deps.flow.autoConnect();
+        await deps.flow.connectWithPasskey();
       } on WebAuthnCancelled {
         // expected
       }
@@ -214,138 +218,78 @@ void main() {
   });
 
   // ---------------------------------------------------------------------------
-  // Path B: connectViaIndexer
+  // openWalletByAddress
   // ---------------------------------------------------------------------------
 
-  group('WalletConnectionFlow — connectViaIndexer', () {
-    test('single result returns ConnectionResultConnected', () async {
-      final deps = WalletConnectionFixtures.makeFlow();
-      deps.walletOps.authenticateResult =
-          WalletConnectionFixtures.authenticateResult();
-      deps.walletOps.connectResult = WalletConnectionFixtures.connectedResult();
-
-      final result = await deps.flow.connectViaIndexer();
-
-      expect(result, isA<ConnectionResultConnected>());
-      expect(deps.state.isConnected, isTrue);
-      expect(deps.walletOps.authenticateCallCount, equals(1));
-      expect(deps.walletOps.connectCallCount, equals(1));
-    });
-
-    test('ambiguous result returns ConnectionResultAmbiguous', () async {
-      final deps = WalletConnectionFixtures.makeFlow();
-      deps.walletOps.authenticateResult =
-          WalletConnectionFixtures.authenticateResult();
-      deps.walletOps.connectResult = WalletConnectionFixtures.ambiguousResult();
-
-      final result = await deps.flow.connectViaIndexer();
-
-      expect(result, isA<ConnectionResultAmbiguous>());
-      final ambiguous = result! as ConnectionResultAmbiguous;
-      expect(ambiguous.candidates.length, equals(2));
-      expect(deps.state.isConnected, isFalse);
-    });
-
-    test('no indexer result returns null', () async {
-      final deps = WalletConnectionFixtures.makeFlow();
-      deps.walletOps.authenticateResult =
-          WalletConnectionFixtures.authenticateResult();
-      deps.walletOps.connectResult = null;
-
-      final result = await deps.flow.connectViaIndexer();
-
-      expect(result, isNull);
-      expect(deps.state.isConnected, isFalse);
-    });
-
-    test(
-      'user cancellation during authenticate rethrows WebAuthnCancelled',
-      () async {
-        final deps = WalletConnectionFixtures.makeFlow();
-        deps.walletOps.authenticateError = makeCancelledError();
-
-        await expectLater(
-          deps.flow.connectViaIndexer(),
-          throwsA(isA<WebAuthnCancelled>()),
-        );
-        expect(deps.walletOps.connectCallCount, equals(0));
-      },
-    );
-
-    test(
-      'WebAuthnCancelled during connectWallet rethrows without error log',
-      () async {
-        final deps = WalletConnectionFixtures.makeFlow();
-        deps.walletOps.authenticateResult =
-            WalletConnectionFixtures.authenticateResult();
-        final cancel = makeCancelledError();
-        deps.walletOps.connectError = cancel;
-
-        Object? caught;
-        try {
-          await deps.flow.connectViaIndexer();
-        } catch (e) {
-          caught = e;
-        }
-
-        expect(caught, same(cancel));
-        expect(deps.logEntries.any((e) => e.level == LogLevel.error), isFalse);
-      },
-    );
-  });
-
-  // ---------------------------------------------------------------------------
-  // Path C: connectWithAddress
-  // ---------------------------------------------------------------------------
-
-  group('WalletConnectionFlow — connectWithAddress', () {
+  group('WalletConnectionFlow: openWalletByAddress', () {
     const address = WalletConnectionFixtures.defaultContractId;
 
-    test('connected result returned, state reconciled', () async {
-      final deps = WalletConnectionFixtures.makeFlow();
-      deps.walletOps.authenticateResult =
-          WalletConnectionFixtures.authenticateResult();
-      deps.walletOps.connectResult = WalletConnectionFixtures.connectedResult();
-
-      final result = await deps.flow.connectWithAddress(address);
-
-      expect(result, isA<ConnectionResultConnected>());
-      expect(deps.state.isConnected, isTrue);
-      expect(deps.walletOps.lastConnectOptions?.contractId, equals(address));
-    });
-
-    test('no-result returns null', () async {
-      final deps = WalletConnectionFixtures.makeFlow();
-      deps.walletOps.authenticateResult =
-          WalletConnectionFixtures.authenticateResult();
-      deps.walletOps.connectResult = null;
-
-      final result = await deps.flow.connectWithAddress(address);
-
-      expect(result, isNull);
-      expect(deps.state.isConnected, isFalse);
-    });
-
-    test('user cancellation rethrows WebAuthnCancelled', () async {
-      final deps = WalletConnectionFixtures.makeFlow();
-      deps.walletOps.authenticateError = makeCancelledError();
-
-      await expectLater(
-        deps.flow.connectWithAddress(address),
-        throwsA(isA<WebAuthnCancelled>()),
+    test('connects the contract without a credential and logs one line naming '
+        'the address', () async {
+      final deps = WalletConnectionFixtures.makeFlow(
+        fetchBalance:
+            ({
+              required String contract,
+              required String account,
+              required String rpcUrl,
+            }) async => BigInt.from(50000000),
       );
+      // A real kit carries the demo's event listener. The fake connect emits
+      // the event the SDK's connectToContract emits, through the kit's
+      // emitter, which the SDK marks internal.
+      deps.demoState
+        ..webAuthnProvider = MockWebAuthnProvider()
+        ..storage = OZInMemoryStorageAdapter();
+      await deps.mainScreenFlow!.initializeKit();
+      final kit = deps.demoState.kit!;
+      deps.walletOps.onConnectToContract = (contractId) async {
+        deps.kitConnection.setConnected(contractId, null);
+        // ignore: invalid_use_of_internal_member
+        kit.events.emit(
+          OZSmartAccountEventHeadlessConnected(contractId: contractId),
+        );
+        return OZConnectToContractResult(contractId: contractId);
+      };
+
+      final result = await deps.flow.openWalletByAddress(address);
+
+      expect(result.contractId, address);
+      expect(deps.walletOps.connectToContractCallCount, 1);
+      expect(deps.walletOps.connectCallCount, 0);
+      expect(deps.state.isConnected, isTrue);
+      expect(deps.state.contractId, address);
+      expect(deps.state.credentialId, isNull);
+      expect(deps.state.xlmBalance, '5');
+      final naming = deps.logEntries
+          .where((e) => e.message.contains(truncateAddress(address)))
+          .map((e) => e.message)
+          .toList();
+      expect(naming, ['Connected headlessly to ${truncateAddress(address)}']);
     });
 
-    test('SDK connect error rethrows', () async {
+    test('a refused address logs the reason, rethrows, and keeps the earlier '
+        'connection', () async {
       final deps = WalletConnectionFixtures.makeFlow();
-      deps.walletOps.authenticateResult =
-          WalletConnectionFixtures.authenticateResult();
-      deps.walletOps.connectError = MockRpcError();
+      deps.kitConnection.setConnected(
+        WalletConnectionFixtures.altContractId,
+        WalletConnectionFixtures.altCredentialId,
+      );
+      deps.demoState.applyConnection(
+        WalletConnectionFixtures.altContractId,
+        WalletConnectionFixtures.altCredentialId,
+      );
+      deps.walletOps.connectToContractError = MockRpcError();
 
       await expectLater(
-        deps.flow.connectWithAddress(address),
+        deps.flow.openWalletByAddress(address),
         throwsA(isA<MockRpcError>()),
       );
+      expect(deps.state.contractId, WalletConnectionFixtures.altContractId);
+      expect(
+        deps.state.credentialId,
+        WalletConnectionFixtures.altCredentialId,
+      );
+      expect(deps.logEntries.single.level, LogLevel.error);
     });
   });
 
@@ -875,7 +819,8 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('WalletConnectionFlow: shared connection lock ownership', () {
-    test('autoConnect holds the shared lock across connectWallet and balance '
+    test('connectWithPasskey holds the shared lock across connectWallet and '
+        'balance '
         'refresh ahead of disconnect', () async {
       final connectEntered = Completer<void>();
       final connectGate = Completer<void>();
@@ -908,7 +853,7 @@ void main() {
         return res;
       };
 
-      final autoFuture = deps.flow.autoConnect();
+      final passkeyFuture = deps.flow.connectWithPasskey();
       await connectEntered.future;
 
       final disconnectFuture = deps.mainScreenFlow!.disconnect();
@@ -923,7 +868,7 @@ void main() {
       expect(disconnectEntered, isFalse);
 
       balanceGate.complete();
-      final result = await autoFuture;
+      final result = await passkeyFuture;
       expect(result, isA<ConnectionResultConnected>());
 
       await disconnectFuture;
@@ -931,18 +876,13 @@ void main() {
       expect(deps.state.isConnected, isFalse);
     });
 
-    test('connectViaIndexer authenticates before the lock, then holds the lock '
-        'across connectWallet and balance refresh', () async {
-      final firstDisconnectEntered = Completer<void>();
-      final firstDisconnectGate = Completer<void>();
-      final authEntered = Completer<void>();
-      final authGate = Completer<void>();
+    test('openWalletByAddress holds the shared lock across connectToContract '
+        'and balance refresh ahead of disconnect', () async {
       final connectEntered = Completer<void>();
       final connectGate = Completer<void>();
       final balanceEntered = Completer<void>();
       final balanceGate = Completer<void>();
-      var disconnectCalls = 0;
-      var secondDisconnectEntered = false;
+      var disconnectEntered = false;
 
       late final WalletConnectionFlowDeps deps;
       deps = WalletConnectionFixtures.makeFlow(
@@ -957,160 +897,40 @@ void main() {
               return BigInt.from(50000000);
             },
         disconnectKit: () async {
-          disconnectCalls++;
-          if (disconnectCalls == 1) {
-            firstDisconnectEntered.complete();
-            await firstDisconnectGate.future;
-            deps.kitConnection.clear();
-            return;
-          }
-          secondDisconnectEntered = true;
+          disconnectEntered = true;
           deps.kitConnection.clear();
         },
       );
-      deps.walletOps.onAuthenticatePasskey = () async {
-        authEntered.complete();
-        await authGate.future;
-        return WalletConnectionFixtures.authenticateResult();
-      };
-      deps.walletOps.onConnectWallet = (_) async {
+      deps.walletOps.onConnectToContract = (contractId) async {
         connectEntered.complete();
         await connectGate.future;
-        final res = WalletConnectionFixtures.connectedResult();
-        deps.kitConnection.setConnected(res.contractId, res.credentialId);
-        return res;
+        deps.kitConnection.setConnected(contractId, null);
+        return OZConnectToContractResult(contractId: contractId);
       };
 
-      // Hold the shared lock in disconnect #1.
-      final firstDisconnect = deps.mainScreenFlow!.disconnect();
-      await firstDisconnectEntered.future;
-
-      // authenticatePasskey must run before acquiring the lock.
-      final indexerFuture = deps.flow.connectViaIndexer();
-      await authEntered.future;
-      authGate.complete();
-      await Future<void>.microtask(() {});
-      await Future<void>.microtask(() {});
-      expect(connectEntered.isCompleted, isFalse);
-
-      // Releasing disconnect #1 allows connectViaIndexer to enter the lock.
-      firstDisconnectGate.complete();
-      await firstDisconnect;
+      final openFuture = deps.flow.openWalletByAddress(
+        WalletConnectionFixtures.defaultContractId,
+      );
       await connectEntered.future;
 
-      // Disconnect #2 queues behind connectWallet and balance refresh.
-      final secondDisconnect = deps.mainScreenFlow!.disconnect();
+      final disconnectFuture = deps.mainScreenFlow!.disconnect();
       await Future<void>.microtask(() {});
       await Future<void>.microtask(() {});
-      expect(secondDisconnectEntered, isFalse);
+      expect(disconnectEntered, isFalse);
 
       connectGate.complete();
       await balanceEntered.future;
       await Future<void>.microtask(() {});
       await Future<void>.microtask(() {});
-      expect(secondDisconnectEntered, isFalse);
+      expect(disconnectEntered, isFalse);
 
       balanceGate.complete();
-      final result = await indexerFuture;
-      expect(result, isA<ConnectionResultConnected>());
+      await openFuture;
 
-      await secondDisconnect;
-      expect(secondDisconnectEntered, isTrue);
+      await disconnectFuture;
+      expect(disconnectEntered, isTrue);
       expect(deps.state.isConnected, isFalse);
     });
-
-    test(
-      'connectWithAddress authenticates before the lock, then holds the lock '
-      'across connectWallet and balance refresh',
-      () async {
-        final firstDisconnectEntered = Completer<void>();
-        final firstDisconnectGate = Completer<void>();
-        final authEntered = Completer<void>();
-        final authGate = Completer<void>();
-        final connectEntered = Completer<void>();
-        final connectGate = Completer<void>();
-        final balanceEntered = Completer<void>();
-        final balanceGate = Completer<void>();
-        var disconnectCalls = 0;
-        var secondDisconnectEntered = false;
-
-        late final WalletConnectionFlowDeps deps;
-        deps = WalletConnectionFixtures.makeFlow(
-          fetchBalance:
-              ({
-                required String contract,
-                required String account,
-                required String rpcUrl,
-              }) async {
-                balanceEntered.complete();
-                await balanceGate.future;
-                return BigInt.from(50000000);
-              },
-          disconnectKit: () async {
-            disconnectCalls++;
-            if (disconnectCalls == 1) {
-              firstDisconnectEntered.complete();
-              await firstDisconnectGate.future;
-              deps.kitConnection.clear();
-              return;
-            }
-            secondDisconnectEntered = true;
-            deps.kitConnection.clear();
-          },
-        );
-        deps.walletOps.onAuthenticatePasskey = () async {
-          authEntered.complete();
-          await authGate.future;
-          return WalletConnectionFixtures.authenticateResult();
-        };
-        deps.walletOps.onConnectWallet = (_) async {
-          connectEntered.complete();
-          await connectGate.future;
-          final res = WalletConnectionFixtures.connectedResult();
-          deps.kitConnection.setConnected(res.contractId, res.credentialId);
-          return res;
-        };
-
-        // Hold the shared lock in disconnect #1.
-        final firstDisconnect = deps.mainScreenFlow!.disconnect();
-        await firstDisconnectEntered.future;
-
-        // authenticatePasskey must run before acquiring the lock.
-        final addressFuture = deps.flow.connectWithAddress(
-          WalletConnectionFixtures.defaultContractId,
-        );
-        await authEntered.future;
-        authGate.complete();
-        await Future<void>.microtask(() {});
-        await Future<void>.microtask(() {});
-        expect(connectEntered.isCompleted, isFalse);
-
-        // Releasing disconnect #1 allows connectWithAddress to enter the lock.
-        firstDisconnectGate.complete();
-        await firstDisconnect;
-        await connectEntered.future;
-
-        // Disconnect #2 queues behind connectWallet and balance refresh.
-        final secondDisconnect = deps.mainScreenFlow!.disconnect();
-        await Future<void>.microtask(() {});
-        await Future<void>.microtask(() {});
-        expect(secondDisconnectEntered, isFalse);
-
-        connectGate.complete();
-        await balanceEntered.future;
-        await Future<void>.microtask(() {});
-        await Future<void>.microtask(() {});
-        expect(secondDisconnectEntered, isFalse);
-
-        balanceGate.complete();
-        final result = await addressFuture;
-        expect(result, isA<ConnectionResultConnected>());
-
-        await secondDisconnect;
-        expect(secondDisconnectEntered, isTrue);
-        expect(deps.state.isConnected, isFalse);
-      },
-    );
 
     test('finalizeAmbiguous holds the shared lock across connectWallet and '
         'balance refresh ahead of disconnect', () async {
@@ -1240,12 +1060,12 @@ void main() {
   // ---------------------------------------------------------------------------
 
   group('WalletConnectionFlow — network error handling', () {
-    test('network error in autoConnect rethrows and logs', () async {
+    test('network error in connectWithPasskey rethrows and logs', () async {
       final deps = WalletConnectionFixtures.makeFlow();
       deps.walletOps.connectError = MockNetworkError();
 
       await expectLater(
-        deps.flow.autoConnect(),
+        deps.flow.connectWithPasskey(),
         throwsA(isA<MockNetworkError>()),
       );
 

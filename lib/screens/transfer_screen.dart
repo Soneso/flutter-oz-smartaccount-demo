@@ -558,9 +558,20 @@ class _TransferScreenState extends ConsumerState<TransferScreen> {
       return;
     }
 
-    // Fast path is only safe when the SDK can resolve the signer without user
-    // interaction (see isConnectedPasskeyOnly).
-    if (isConnectedPasskeyOnly(signers.signers)) {
+    // The fast path is only safe when the SDK can resolve the signer without
+    // user interaction (see signingPathFor).
+    final path = signingPathFor(
+      signers.signers,
+      connectedCredentialId: state.credentialId,
+    );
+    if (path == SigningPath.none) {
+      setState(() {
+        _errorMessage = needsPasskeyConnection('Transferring');
+        _isLoading = false;
+      });
+      return;
+    }
+    if (path == SigningPath.connectedPasskey) {
       await _executeSingleSignerTransfer(
         flow: flow,
         tokenContract: tokenContract,

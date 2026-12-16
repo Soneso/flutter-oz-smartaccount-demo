@@ -42,6 +42,8 @@ final approvalInboxFlowProvider = Provider<ApprovalInboxFlow>((ref) {
     // Resolve the connected smart account on each call so the inbox can scope
     // listings to it and refuse cross-account approvals. Null when disconnected.
     resolveConnectedAccount: () => demoState.currentState.contractId,
+    // Null for a wallet opened by its address; approving then refuses.
+    resolveConnectedCredential: () => demoState.currentState.credentialId,
     resolvePasskeyProvider: () => demoState.webAuthnProvider,
     // The requirement for a call to the target comes from the same load the
     // transfer screen uses for its token contract.

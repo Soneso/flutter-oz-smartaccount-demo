@@ -33,7 +33,9 @@ import '../flows/signer_info.dart'
         Ed25519SignerIdentity,
         SignerInfo,
         SignerRequirement,
-        isConnectedPasskeyOnly;
+        SigningPath,
+        needsPasskeyConnection,
+        signingPathFor;
 import '../navigation/routes.dart';
 import '../state/activity_log_state.dart';
 import '../state/context_rule_flow_provider.dart';
@@ -883,7 +885,20 @@ class _ContextRuleBuilderScreenState
     // A context-rule change is authorized by the wallet's signer set (the
     // SDK selects the authorizing context rule), not solely by the signers
     // of the rule being edited.
-    final needsMultiSigner = !isConnectedPasskeyOnly(signers.signers);
+    final path = signingPathFor(
+      signers.signers,
+      connectedCredentialId: ref.read(demoStateProvider).credentialId,
+    );
+    if (path == SigningPath.none) {
+      setState(() {
+        _resultError = needsPasskeyConnection(
+          diff != null ? 'Editing a context rule' : 'Creating a context rule',
+        );
+      });
+      _scrollToTop();
+      return;
+    }
+    final needsMultiSigner = path == SigningPath.picker;
 
     if (diff != null) {
       final editDiff = diff;

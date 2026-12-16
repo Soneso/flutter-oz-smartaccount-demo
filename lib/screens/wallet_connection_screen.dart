@@ -1,7 +1,7 @@
 /// Wallet connection screen.
 ///
-/// Guides the user through connecting to an existing smart account wallet via
-/// one of four strategies. All SDK interaction is delegated to
+/// Guides the user through connecting to an existing smart account wallet
+/// with a passkey or by its address, or deploying a pending wallet. All SDK interaction is delegated to
 /// [WalletConnectionFlow]; this widget only manages form state and the UI
 /// response to flow outcomes.
 ///
@@ -41,18 +41,17 @@ import '../widgets/styled_text_field.dart';
 /// This widget reads from [DemoStateNotifier] and [ActivityLogNotifier] via
 /// Riverpod and never calls the SDK directly.
 ///
-/// Four always-visible sections (stacked):
-/// - Section A: Auto Connect (session restore with WebAuthn fallback).
-/// - Section B: Connect via Indexer (WebAuthn then indexer lookup).
-/// - Section C: Connect with Address (WebAuthn then direct contract address).
-/// - Section D: Pending Deployments (conditional — shown when list is non-empty).
+/// Sections (stacked):
+/// - Connect with Passkey (session restore with WebAuthn fallback).
+/// - Open Wallet by Address (contract address, no passkey).
+/// - Pending Deployments (shown when the list is non-empty).
 ///
 /// State:
 /// - [_activeSection] tracks which section is in-flight (only one at a time).
 /// - Every handler checks and sets [_activeSection] synchronously before
 ///   async work, including reserving it before opening the delete dialog.
-/// - Contract-picker finalization continues its owning section rather than
-///   being rejected as an unrelated action.
+/// - Contract-picker finalization continues the passkey section.
+/// - Every action is disabled while the saved session is restored at start.
 class WalletConnectionScreen extends ConsumerStatefulWidget {
   /// Creates a [WalletConnectionScreen].
   ///
@@ -70,7 +69,7 @@ class WalletConnectionScreen extends ConsumerStatefulWidget {
 
 class _WalletConnectionScreenState
     extends ConsumerState<WalletConnectionScreen> {
-  // ---- Form state (Section C) ----
+  // ---- Form state (Open Wallet by Address) ----
 
   final _addressController = TextEditingController();
   String? _addressFieldError;
@@ -81,8 +80,7 @@ class _WalletConnectionScreenState
 
   // ---- Per-section inline errors ----
 
-  String? _autoError;
-  String? _indexerError;
+  String? _passkeyError;
   String? _addressError;
 
   // ---- Pending credentials ----
@@ -141,10 +139,14 @@ class _WalletConnectionScreenState
     final connectedCredentialId = ref.watch(
       demoStateProvider.select((s) => s.credentialId),
     );
+    final restoring = ref.watch(
+      demoStateProvider.select((s) => s.isRestoringSession),
+    );
     final kitPresent =
-        widget.flow != null ||
-        isConnected ||
-        ref.read(demoStateProvider.notifier).hasKit;
+        !restoring &&
+        (widget.flow != null ||
+            isConnected ||
+            ref.read(demoStateProvider.notifier).hasKit);
 
     return Scaffold(
       appBar: AppBar(
@@ -159,14 +161,12 @@ class _WalletConnectionScreenState
         child: ListView(
           padding: kCardPadding,
           children: [
-            _buildSectionA(context, kitPresent: kitPresent),
+            _buildPasskeySection(context, kitPresent: kitPresent),
             const SizedBox(height: 16),
-            _buildSectionB(context, kitPresent: kitPresent),
-            const SizedBox(height: 16),
-            _buildSectionC(context, kitPresent: kitPresent),
+            _buildAddressSection(context, kitPresent: kitPresent),
             if (_pendingCredentials.isNotEmpty) ...[
               const SizedBox(height: 16),
-              _buildSectionD(
+              _buildPendingSection(
                 context,
                 kitPresent: kitPresent,
                 connectedCredentialId: connectedCredentialId,
@@ -180,19 +180,17 @@ class _WalletConnectionScreenState
   }
 
   // -------------------------------------------------------------------------
-  // Section A: Auto Connect
+  // Connect with Passkey
   // -------------------------------------------------------------------------
 
-  Widget _buildSectionA(BuildContext context, {required bool kitPresent}) {
+  Widget _buildPasskeySection(BuildContext context, {required bool kitPresent}) {
     final disabled = _activeSection != null || !kitPresent;
     return _buildCard(
       context,
-      title: 'Auto Connect',
+      title: 'Connect with Passkey',
       description:
-          'Restores the last connected session if available. If no session '
-          'exists, triggers passkey authentication and resolves the contract '
-          'address. Every connect, including restore, verifies deployment and '
-          'accepted code.',
+          'Choose a passkey. Opens the wallet it created, or the wallet this '
+          'device approved it for.',
       children: [
         const SizedBox(height: 12),
         Semantics(
@@ -201,19 +199,19 @@ class _WalletConnectionScreenState
               ? 'Disabled, another connection in progress.'
               : null,
           child: LoadingButton(
-            label: 'Auto Connect',
+            label: 'Connect with Passkey',
             loadingLabel: 'Connecting...',
             enabled: !disabled,
-            isLoading: _activeSection == ConnectionSection.auto,
-            action: _handleAutoConnect,
+            isLoading: _activeSection == ConnectionSection.passkey,
+            action: _handleConnectWithPasskey,
           ),
         ),
-        if (_autoError != null) ...[
+        if (_passkeyError != null) ...[
           const SizedBox(height: 8),
           Semantics(
             liveRegion: true,
-            enabled: _autoError != null,
-            child: InlineErrorBanner(message: _autoError!),
+            enabled: _passkeyError != null,
+            child: InlineErrorBanner(message: _passkeyError!),
           ),
         ],
       ],
@@ -221,62 +219,20 @@ class _WalletConnectionScreenState
   }
 
   // -------------------------------------------------------------------------
-  // Section B: Connect via Indexer
+  // Open Wallet by Address
   // -------------------------------------------------------------------------
 
-  Widget _buildSectionB(BuildContext context, {required bool kitPresent}) {
-    final disabled = _activeSection != null || !kitPresent;
-    return _buildCard(
-      context,
-      title: 'Connect via Indexer',
-      description:
-          'Authenticates with a passkey, then uses the indexer service to '
-          'look up the smart account contract associated with that credential. '
-          'Verifies deployment and accepted code before connecting.',
-      children: [
-        const SizedBox(height: 12),
-        Semantics(
-          enabled: !disabled,
-          hint: disabled && _activeSection != null
-              ? 'Disabled, another connection in progress.'
-              : null,
-          child: LoadingButton(
-            label: 'Connect via Indexer',
-            loadingLabel: 'Connecting...',
-            enabled: !disabled,
-            isLoading: _activeSection == ConnectionSection.indexer,
-            action: _handleConnectViaIndexer,
-          ),
-        ),
-        if (_indexerError != null) ...[
-          const SizedBox(height: 8),
-          Semantics(
-            liveRegion: true,
-            enabled: _indexerError != null,
-            child: InlineErrorBanner(message: _indexerError!),
-          ),
-        ],
-      ],
-    );
-  }
-
-  // -------------------------------------------------------------------------
-  // Section C: Connect with Address
-  // -------------------------------------------------------------------------
-
-  Widget _buildSectionC(BuildContext context, {required bool kitPresent}) {
+  Widget _buildAddressSection(BuildContext context, {required bool kitPresent}) {
     final disabled = _activeSection != null || !kitPresent;
     final addressText = _addressController.text;
     final connectDisabled =
         disabled || _addressFieldError != null || addressText.isEmpty;
     return _buildCard(
       context,
-      title: 'Connect with Address',
+      title: 'Open Wallet by Address',
       description:
-          'Connect to a smart account using a known contract address. '
-          'Authenticates with a passkey registered as a signer on the '
-          'contract, and verifies deployment and accepted code. Use this to '
-          'reconnect with a recovery signer.',
+          'Opens a wallet by its address without a passkey. Nothing about the '
+          'wallet is verified, and every action asks which signers sign.',
       children: [
         const SizedBox(height: 12),
         StyledTextField(
@@ -295,11 +251,11 @@ class _WalletConnectionScreenState
               ? 'Disabled, another connection in progress.'
               : null,
           child: LoadingButton(
-            label: 'Connect',
-            loadingLabel: 'Connecting...',
+            label: 'Open Wallet',
+            loadingLabel: 'Opening...',
             enabled: !connectDisabled,
             isLoading: _activeSection == ConnectionSection.address,
-            action: _handleConnectWithAddress,
+            action: _handleOpenWalletByAddress,
           ),
         ),
         if (_addressError != null) ...[
@@ -315,10 +271,10 @@ class _WalletConnectionScreenState
   }
 
   // -------------------------------------------------------------------------
-  // Section D: Pending Deployments
+  // Pending Deployments
   // -------------------------------------------------------------------------
 
-  Widget _buildSectionD(
+  Widget _buildPendingSection(
     BuildContext context, {
     required bool kitPresent,
     required String? connectedCredentialId,
@@ -408,32 +364,32 @@ class _WalletConnectionScreenState
   // Handlers
   // -------------------------------------------------------------------------
 
-  Future<void> _handleAutoConnect() async {
+  Future<void> _handleConnectWithPasskey() async {
     if (_activeSection != null) return;
     setState(() {
-      _activeSection = ConnectionSection.auto;
-      _autoError = null;
+      _activeSection = ConnectionSection.passkey;
+      _passkeyError = null;
     });
     try {
       final flow = _resolveFlow();
       if (flow == null) {
         if (mounted) {
-          setState(() => _autoError = 'No wallet found for this passkey');
+          setState(() => _passkeyError = 'No wallet found for this passkey');
         }
         return;
       }
-      final result = await flow.autoConnect();
+      final result = await flow.connectWithPasskey();
       if (!mounted) return;
       if (result == null) {
-        setState(() => _autoError = 'No wallet found for this passkey');
+        setState(() => _passkeyError = 'No wallet found for this passkey');
         return;
       }
-      await _handleResult(result, originatingSection: ConnectionSection.auto);
+      await _handleResult(result);
     } on WebAuthnCancelled {
       // No error shown on user cancellation.
     } catch (e) {
       if (mounted) {
-        setState(() => _autoError = classifyError(e).message);
+        setState(() => _passkeyError = classifyError(e).message);
       }
     } finally {
       _activeSection = null;
@@ -441,45 +397,7 @@ class _WalletConnectionScreenState
     }
   }
 
-  Future<void> _handleConnectViaIndexer() async {
-    if (_activeSection != null) return;
-    setState(() {
-      _activeSection = ConnectionSection.indexer;
-      _indexerError = null;
-    });
-    try {
-      final flow = _resolveFlow();
-      if (flow == null) {
-        if (mounted) {
-          setState(
-            () => _indexerError = 'No contract found for this credential',
-          );
-        }
-        return;
-      }
-      final result = await flow.connectViaIndexer();
-      if (!mounted) return;
-      if (result == null) {
-        setState(() => _indexerError = 'No contract found for this credential');
-        return;
-      }
-      await _handleResult(
-        result,
-        originatingSection: ConnectionSection.indexer,
-      );
-    } on WebAuthnCancelled {
-      // No error shown on user cancellation.
-    } catch (e) {
-      if (mounted) {
-        setState(() => _indexerError = classifyError(e).message);
-      }
-    } finally {
-      _activeSection = null;
-      if (mounted) setState(() {});
-    }
-  }
-
-  Future<void> _handleConnectWithAddress() async {
+  Future<void> _handleOpenWalletByAddress() async {
     if (_activeSection != null) return;
     final address = _addressController.text.trim();
     if (!isValidContractAddress(address)) {
@@ -498,23 +416,13 @@ class _WalletConnectionScreenState
         if (mounted) {
           setState(
             () => _addressError =
-                'Could not connect to the provided contract address',
+                'Could not open the wallet at the provided address',
           );
         }
         return;
       }
-      final result = await flow.connectWithAddress(address);
-      if (!mounted) return;
-      if (result == null) {
-        setState(
-          () => _addressError =
-              'Could not connect to the provided contract address',
-        );
-        return;
-      }
+      await flow.openWalletByAddress(address);
       _popToMain();
-    } on WebAuthnCancelled {
-      // No error shown on user cancellation.
     } catch (e) {
       if (mounted) {
         setState(() => _addressError = classifyError(e).message);
@@ -626,14 +534,11 @@ class _WalletConnectionScreenState
   // Picker / disambiguation
   // -------------------------------------------------------------------------
 
-  /// Handles a [ConnectionResult] from any path.
+  /// Handles a [ConnectionResult] of Connect with Passkey.
   ///
-  /// Connected -> pop. Ambiguous -> show picker while keeping the owning
+  /// Connected -> pop. Ambiguous -> show picker while keeping the passkey
   /// section reserved, then continue through [_finalizePicker].
-  Future<void> _handleResult(
-    ConnectionResult result, {
-    required ConnectionSection originatingSection,
-  }) async {
+  Future<void> _handleResult(ConnectionResult result) async {
     if (result is ConnectionResultConnected) {
       _popToMain();
       return;
@@ -649,23 +554,23 @@ class _WalletConnectionScreenState
       await _finalizePicker(
         credentialId: result.credentialId,
         contractAddress: chosen,
-        originatingSection: originatingSection,
       );
     }
   }
 
-  /// Finalizes an ambiguous connection as the continuation of
-  /// [originatingSection] (whose busy guard already owns [_activeSection]).
+  /// Finalizes an ambiguous connection as the continuation of the passkey
+  /// section (whose busy guard already owns [_activeSection]).
   Future<void> _finalizePicker({
     required String credentialId,
     required String contractAddress,
-    required ConnectionSection originatingSection,
   }) async {
-    if (_activeSection != null && _activeSection != originatingSection) return;
+    if (_activeSection != null &&
+        _activeSection != ConnectionSection.passkey) {
+      return;
+    }
     setState(() {
-      _activeSection = originatingSection;
-      _indexerError = null;
-      _autoError = null;
+      _activeSection = ConnectionSection.passkey;
+      _passkeyError = null;
     });
     final flow = _resolveFlow();
     if (flow == null) return;
@@ -677,13 +582,7 @@ class _WalletConnectionScreenState
     if (result != null) {
       _popToMain();
     } else {
-      setState(() {
-        if (originatingSection == ConnectionSection.auto) {
-          _autoError = 'No wallet found for this passkey';
-        } else {
-          _indexerError = 'No contract found for this credential';
-        }
-      });
+      setState(() => _passkeyError = 'No wallet found for this passkey');
     }
   }
 

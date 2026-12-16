@@ -43,6 +43,7 @@ final class WalletConnectionState {
     this.demoTokenContractId,
     this.demoTokenBalance,
     this.connectionGeneration = 0,
+    this.isRestoringSession = false,
   });
 
   /// True when the kit has an active confirmed wallet connection.
@@ -68,6 +69,9 @@ final class WalletConnectionState {
   /// disconnect, or switch to another contract).
   final int connectionGeneration;
 
+  /// True while the saved session is being restored at app start.
+  final bool isRestoringSession;
+
   /// Account scope combining [contractId] and [connectionGeneration].
   ConnectionScope get connectionScope =>
       (contractId: contractId, generation: connectionGeneration);
@@ -80,7 +84,8 @@ final class WalletConnectionState {
       xlmBalance = null,
       demoTokenContractId = null,
       demoTokenBalance = null,
-      connectionGeneration = 0;
+      connectionGeneration = 0,
+      isRestoringSession = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -221,6 +226,7 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
       connectionGeneration: contractChanged
           ? state.connectionGeneration + 1
           : state.connectionGeneration,
+      isRestoringSession: state.isRestoringSession,
     );
   }
 
@@ -254,6 +260,7 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
       demoTokenContractId: state.demoTokenContractId,
       demoTokenBalance: state.demoTokenBalance,
       connectionGeneration: state.connectionGeneration,
+      isRestoringSession: state.isRestoringSession,
     );
   }
 
@@ -267,6 +274,7 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
       demoTokenContractId: contractId,
       demoTokenBalance: state.demoTokenBalance,
       connectionGeneration: state.connectionGeneration,
+      isRestoringSession: state.isRestoringSession,
     );
   }
 
@@ -280,6 +288,21 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
       demoTokenContractId: state.demoTokenContractId,
       demoTokenBalance: balance,
       connectionGeneration: state.connectionGeneration,
+      isRestoringSession: state.isRestoringSession,
+    );
+  }
+
+  /// Marks the session restore at app start as running or finished.
+  void setRestoringSession(bool restoring) {
+    state = WalletConnectionState(
+      isConnected: state.isConnected,
+      contractId: state.contractId,
+      credentialId: state.credentialId,
+      xlmBalance: state.xlmBalance,
+      demoTokenContractId: state.demoTokenContractId,
+      demoTokenBalance: state.demoTokenBalance,
+      connectionGeneration: state.connectionGeneration,
+      isRestoringSession: restoring,
     );
   }
 
@@ -356,6 +379,7 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
       demoTokenContractId: state.demoTokenContractId,
       demoTokenBalance: state.demoTokenBalance,
       connectionGeneration: state.connectionGeneration,
+      isRestoringSession: state.isRestoringSession,
     );
   }
 }

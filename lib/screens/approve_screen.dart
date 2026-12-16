@@ -23,7 +23,9 @@ import '../flows/signer_info.dart'
         Ed25519SignerIdentity,
         LoadAvailableSignersResult,
         SignerInfo,
-        isConnectedPasskeyOnly;
+        SigningPath,
+        needsPasskeyConnection,
+        signingPathFor;
 import '../flows/transfer_flow.dart' show TransferFlow;
 import '../navigation/routes.dart';
 import '../state/approve_flow_provider.dart';
@@ -713,7 +715,18 @@ class _ApproveScreenState extends ConsumerState<ApproveScreen> {
       return;
     }
 
-    if (isConnectedPasskeyOnly(signers.signers)) {
+    final path = signingPathFor(
+      signers.signers,
+      connectedCredentialId: state.credentialId,
+    );
+    if (path == SigningPath.none) {
+      setState(() {
+        _errorMessage = needsPasskeyConnection('Approving');
+        _isSubmitting = false;
+      });
+      return;
+    }
+    if (path == SigningPath.connectedPasskey) {
       await _executeSingleSigner(
         flow: approveFlow,
         tokenContract: tokenContract,

@@ -25,7 +25,9 @@ import 'loading_label.dart';
 ///
 /// Layout:
 /// - Contract Address row with a `Copy` button (shows a snackbar on copy).
-/// - Credential ID row (monospace, no copy button per spec).
+/// - Credential ID row (monospace, no copy button per spec). A wallet opened
+///   by its address shows "Passkey: none, opened by address" and a note that
+///   it is not verified instead.
 /// - Balance section (XLM + DEMO) with a `Refresh` / `Refreshing...` button.
 /// - Navigation grid: `Context Rules`, `Transfer`, `Approve`,
 ///   `Account Signers`.
@@ -53,7 +55,7 @@ class WalletStatusCard extends ConsumerWidget {
     final colorScheme = Theme.of(context).colorScheme;
 
     final contractId = state.contractId ?? '';
-    final credentialId = state.credentialId ?? '';
+    final credentialId = state.credentialId;
     final truncated = _truncateContractAddress(contractId);
 
     return Container(
@@ -88,12 +90,26 @@ class WalletStatusCard extends ConsumerWidget {
           ),
           const SizedBox(height: 8),
 
-          // Credential ID row.
-          _LabelValueRow(
-            label: 'Credential ID:',
-            value: credentialId,
-            monospace: true,
-          ),
+          if (credentialId != null)
+            _LabelValueRow(
+              label: 'Credential ID:',
+              value: credentialId,
+              monospace: true,
+            )
+          else ...[
+            const _LabelValueRow(
+              label: 'Passkey:',
+              value: 'none, opened by address',
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Opened by its address and not verified. Check the address. '
+              'Every action asks for its signers.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: colorScheme.onPrimaryContainer,
+              ),
+            ),
+          ],
 
           // Balance section.
           const SizedBox(height: 12),

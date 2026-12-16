@@ -2,6 +2,8 @@
 ///
 /// Verifies the connected dashboard card:
 /// - Address rows, truncation, and Copy snackbar text.
+/// - A wallet opened by address shows "Passkey: none" and the unverified
+///   note in place of the credential row.
 /// - Balance section, Refresh button, navigation grid, and Disconnect always
 ///   render when connected.
 /// - Undeployed warning / Deploy Now never appear on the dashboard card.
@@ -84,9 +86,32 @@ void main() {
       expect(find.text('Contract Address:'), findsOneWidget);
     });
 
-    testWidgets('shows "Credential ID:" label', (tester) async {
+    testWidgets('a passkey connection shows "Credential ID:" without the '
+        'opened-by-address rows', (tester) async {
       await tester.pumpWidget(_wrap(_connected()));
       expect(find.text('Credential ID:'), findsOneWidget);
+      expect(find.text('cred123'), findsOneWidget);
+      expect(find.text('Passkey:'), findsNothing);
+      expect(find.textContaining('not verified'), findsNothing);
+    });
+
+    testWidgets('a wallet opened by address shows "Passkey: none, opened by '
+        'address" and the note in place of the credential row', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_wrap(_connected(credentialId: null)));
+      expect(find.text('Credential ID:'), findsNothing);
+      expect(find.text('Passkey:'), findsOneWidget);
+      expect(find.text('none, opened by address'), findsOneWidget);
+      expect(
+        find.text(
+          'Opened by its address and not verified. Check the address. '
+          'Every action asks for its signers.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Contract Address:'), findsOneWidget);
+      expect(find.byTooltip('Copy contract address'), findsOneWidget);
     });
 
     testWidgets('shows Copy contract address icon button', (tester) async {

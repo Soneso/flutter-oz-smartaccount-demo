@@ -549,6 +549,39 @@ void main() {
   });
 
   group('ApprovalInboxFlow.approveRequest guards', () {
+    test('a wallet opened by its address refuses before any call; Reject still '
+        'reports back', () async {
+      final request = buildRequest();
+      var signerLoads = 0;
+      final deps = makeInboxFlow(
+        connectedCredential: null,
+        coordination: FakeCoordinationClient(
+          pending: <CoordinationRequest>[request],
+        ),
+        loadSigners: (target) {
+          signerLoads++;
+          return connectedPasskeyOnlySigners(target);
+        },
+      );
+      deps.contractCall.result = const OZTransactionResult(
+        success: true,
+        hash: 'TXHASH',
+      );
+
+      final result = await deps.flow.approveRequest(request);
+
+      expect(result.success, isFalse);
+      expect(result.error, 'Approving needs a connection with a passkey.');
+      expect(deps.contractCall.callCount, 0);
+      expect(signerLoads, 0);
+      expect(deps.coordination.getCount, 0);
+      expect(deps.coordination.lastApprovedId, isNull);
+
+      final rejected = await deps.flow.rejectRequest(request);
+      expect(rejected.success, isTrue);
+      expect(deps.coordination.lastRejectedId, request.id);
+    });
+
     test('refuses and does not submit when the escalation targets a different '
         'smart account', () async {
       // The request targets fixtureSmartAccount (the buildRequest default).
@@ -765,6 +798,7 @@ void main() {
           activityLog: activityLog,
           resolveContractCall: () => blocking,
           resolveConnectedAccount: () => fixtureSmartAccount,
+          resolveConnectedCredential: () => 'connected-passkey',
           loadSigners: connectedPasskeyOnlySigners,
           resolvePasskeyProvider: () => null,
         );

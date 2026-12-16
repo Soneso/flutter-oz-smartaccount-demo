@@ -1,13 +1,14 @@
 /// Widget tests for [WalletConnectionScreen].
 ///
 /// Strategy:
-/// - Sections A to C always visible with updated descriptions; Section D
-///   conditional on pending list.
-/// - Auto Connect: success → pop, ambiguous → ContractPickerSheet continuation
-///   → pop, no-result → inline error, cancellation → silent.
-/// - Connect via Indexer: no-result → inline error, cancellation → silent.
-/// - Connect with Address: valid address → proceeds to flow.
-/// - Section D (Pending Deployments):
+/// - Connect with Passkey and Open Wallet by Address always visible; Pending
+///   Deployments conditional on pending list; every action disabled while the
+///   saved session is restored.
+/// - Connect with Passkey: success → pop, ambiguous → ContractPickerSheet
+///   continuation → pop, no-result → inline error, cancellation → silent.
+/// - Open Wallet by Address: valid address → headless connect → pop, refusal
+///   → inline error.
+/// - Pending Deployments:
 ///   - Per-row progress ("Deploying..." → "Deploying contract..." →
 ///     "Deploying demo token...") retained through provisioning even after kit
 ///     reconciliation marks that credential as connected.
@@ -33,6 +34,7 @@ import 'package:smart_account_demo/screens/wallet_connection_screen.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
 import 'package:smart_account_demo/token/demo_token_service.dart';
+import 'package:smart_account_demo/util/error_utils.dart';
 import 'package:smart_account_demo/widgets/contract_picker_sheet.dart';
 import 'package:smart_account_demo/widgets/pending_credential_card.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
@@ -145,76 +147,83 @@ void main() {
       expect(find.text('Connect Wallet'), findsOneWidget);
     });
 
-    testWidgets('shows Section A title "Auto Connect"', (tester) async {
+    testWidgets('shows the two connect sections and their descriptions', (
+      tester,
+    ) async {
       final h = _buildHarness();
       await tester.pumpWidget(h.widget);
-      expect(find.text('Auto Connect'), findsAtLeastNWidgets(1));
+      expect(find.text('Connect with Passkey'), findsNWidgets(2));
+      expect(
+        find.text(
+          'Choose a passkey. Opens the wallet it created, or the wallet this '
+          'device approved it for.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Open Wallet by Address'), findsOneWidget);
+      expect(
+        find.text(
+          'Opens a wallet by its address without a passkey. Nothing about the '
+          'wallet is verified, and every action asks which signers sign.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Auto Connect'), findsNothing);
+      expect(find.text('Connect via Indexer'), findsNothing);
+      expect(find.text('Connect with Address'), findsNothing);
     });
 
-    testWidgets('shows Section B title "Connect via Indexer"', (tester) async {
-      final h = _buildHarness();
-      await tester.pumpWidget(h.widget);
-      expect(find.text('Connect via Indexer'), findsAtLeastNWidgets(1));
-    });
-
-    testWidgets('shows Section C title "Connect with Address"', (tester) async {
-      final h = _buildHarness();
-      await tester.pumpWidget(h.widget);
-      expect(find.text('Connect with Address'), findsOneWidget);
-    });
-
-    testWidgets('Section D hidden when pending list is empty', (tester) async {
+    testWidgets('Pending Deployments hidden when pending list is empty', (
+      tester,
+    ) async {
       final h = _buildHarness();
       await tester.pumpWidget(h.widget);
       await tester.pumpAndSettle();
       expect(find.textContaining('Pending Deployments'), findsNothing);
     });
 
-    testWidgets(
-      'Section A description notes restore verifies deployment and code',
-      (tester) async {
-        final h = _buildHarness();
-        await tester.pumpWidget(h.widget);
-        expect(
-          find.textContaining('Restores the last connected session'),
-          findsOneWidget,
-        );
-        expect(
-          find.textContaining('verifies deployment and accepted code'),
-          findsAtLeastNWidgets(1),
-        );
-      },
-    );
-
-    testWidgets('Section B description notes indexer lookup and verification', (
+    testWidgets('connect actions are disabled while the session restore runs', (
       tester,
     ) async {
+      tester.view.physicalSize = const Size(800, 2000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.reset());
+
       final h = _buildHarness();
       await tester.pumpWidget(h.widget);
-      expect(find.textContaining('indexer service to look up'), findsOneWidget);
+      await tester.enterText(
+        find.byType(TextField),
+        WalletConnectionFixtures.defaultContractId,
+      );
+      await tester.pump();
+
+      FilledButton button(String label) =>
+          tester.widget<FilledButton>(find.widgetWithText(FilledButton, label));
+      expect(button('Connect with Passkey').onPressed, isNotNull);
+      expect(button('Open Wallet').onPressed, isNotNull);
+
+      h.demoState.setRestoringSession(true);
+      await tester.pump();
+      expect(button('Connect with Passkey').onPressed, isNull);
+      expect(button('Open Wallet').onPressed, isNull);
+
+      h.demoState.setRestoringSession(false);
+      await tester.pump();
+      expect(button('Connect with Passkey').onPressed, isNotNull);
+      expect(button('Open Wallet').onPressed, isNotNull);
     });
 
-    testWidgets(
-      'Section C description notes recovery signer and verification',
-      (tester) async {
-        final h = _buildHarness();
-        await tester.pumpWidget(h.widget);
-        expect(
-          find.textContaining('reconnect with a recovery signer'),
-          findsOneWidget,
-        );
-      },
-    );
-
-    testWidgets('Section C shows "Contract Address" input', (tester) async {
+    testWidgets('Open Wallet by Address shows "Contract Address" input', (
+      tester,
+    ) async {
       final h = _buildHarness();
       await tester.pumpWidget(h.widget);
       expect(find.text('Contract Address'), findsOneWidget);
     });
   });
 
-  group('WalletConnectionScreen — Section A (Auto Connect)', () {
-    testWidgets('auto connect success navigates back to main', (tester) async {
+  group('WalletConnectionScreen: Connect with Passkey', () {
+    testWidgets('success navigates back to main', (tester) async {
       tester.view.physicalSize = const Size(800, 2000);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() => tester.view.reset());
@@ -226,15 +235,15 @@ void main() {
       await tester.pumpWidget(h.widget);
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(FilledButton, 'Auto Connect'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Connect with Passkey'));
       await tester.pumpAndSettle();
 
       expect(find.text(_mainMarker), findsOneWidget);
     });
 
     testWidgets(
-      'ambiguous auto connect opens contract picker and finalizes under '
-      'owning section without tripping busy guard',
+      'ambiguous result opens contract picker and finalizes under the '
+      'passkey section without tripping busy guard',
       (tester) async {
         tester.view.physicalSize = const Size(800, 2000);
         tester.view.devicePixelRatio = 1.0;
@@ -272,7 +281,7 @@ void main() {
         await tester.pumpWidget(h.widget);
         await tester.pumpAndSettle();
 
-        await tester.tap(find.widgetWithText(FilledButton, 'Auto Connect'));
+        await tester.tap(find.widgetWithText(FilledButton, 'Connect with Passkey'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
 
@@ -297,12 +306,12 @@ void main() {
       },
     );
 
-    testWidgets('auto connect no-result shows inline error', (tester) async {
+    testWidgets('no-result shows inline error', (tester) async {
       final walletOps = MockWalletConnectionOperations()..connectResult = null;
       final h = _buildHarness(walletOps: walletOps);
 
       await tester.pumpWidget(h.widget);
-      await tester.tap(find.widgetWithText(FilledButton, 'Auto Connect'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Connect with Passkey'));
       await tester.pumpAndSettle();
 
       expect(find.text('No wallet found for this passkey'), findsOneWidget);
@@ -314,44 +323,10 @@ void main() {
       final h = _buildHarness(walletOps: walletOps);
 
       await tester.pumpWidget(h.widget);
-      await tester.tap(find.widgetWithText(FilledButton, 'Auto Connect'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Connect with Passkey'));
       await tester.pumpAndSettle();
 
       expect(find.text('No wallet found for this passkey'), findsNothing);
-    });
-  });
-
-  group('WalletConnectionScreen — Section B (Connect via Indexer)', () {
-    testWidgets('no indexer result shows inline error', (tester) async {
-      final walletOps = MockWalletConnectionOperations()
-        ..authenticateResult = WalletConnectionFixtures.authenticateResult()
-        ..connectResult = null;
-      final h = _buildHarness(walletOps: walletOps);
-
-      await tester.pumpWidget(h.widget);
-      await tester.tap(
-        find.widgetWithText(FilledButton, 'Connect via Indexer'),
-      );
-      await tester.pumpAndSettle();
-
-      expect(
-        find.text('No contract found for this credential'),
-        findsOneWidget,
-      );
-    });
-
-    testWidgets('cancellation does not show error', (tester) async {
-      final walletOps = MockWalletConnectionOperations()
-        ..authenticateError = makeCancelledError();
-      final h = _buildHarness(walletOps: walletOps);
-
-      await tester.pumpWidget(h.widget);
-      await tester.tap(
-        find.widgetWithText(FilledButton, 'Connect via Indexer'),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('No contract found for this credential'), findsNothing);
     });
 
     testWidgets(
@@ -364,13 +339,12 @@ void main() {
           details: 'The indexer does not hold its complete creation.',
         );
         final walletOps = MockWalletConnectionOperations()
-          ..authenticateResult = WalletConnectionFixtures.authenticateResult()
           ..connectError = refusal;
         final h = _buildHarness(walletOps: walletOps);
 
         await tester.pumpWidget(h.widget);
         await tester.tap(
-          find.widgetWithText(FilledButton, 'Connect via Indexer'),
+          find.widgetWithText(FilledButton, 'Connect with Passkey'),
         );
         await tester.pumpAndSettle();
 
@@ -385,8 +359,8 @@ void main() {
     );
   });
 
-  group('WalletConnectionScreen — Section C (Connect with Address)', () {
-    testWidgets('Connect button disabled when address field is empty', (
+  group('WalletConnectionScreen: Open Wallet by Address', () {
+    testWidgets('Open Wallet button disabled when address field is empty', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(800, 2000);
@@ -396,14 +370,14 @@ void main() {
       final h = _buildHarness();
       await tester.pumpWidget(h.widget);
 
-      final connectButton = tester.widget<FilledButton>(
-        find.widgetWithText(FilledButton, 'Connect'),
+      final openButton = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Open Wallet'),
       );
-      expect(connectButton.onPressed, isNull);
+      expect(openButton.onPressed, isNull);
     });
 
     testWidgets(
-      'Connect button disabled when address field has invalid value',
+      'Open Wallet button disabled when address field has invalid value',
       (tester) async {
         tester.view.physicalSize = const Size(800, 2000);
         tester.view.devicePixelRatio = 1.0;
@@ -415,48 +389,51 @@ void main() {
         await tester.enterText(find.byType(TextField), 'NOT_A_VALID_ADDRESS');
         await tester.pump();
 
-        final connectButton = tester.widget<FilledButton>(
-          find.widgetWithText(FilledButton, 'Connect'),
+        final openButton = tester.widget<FilledButton>(
+          find.widgetWithText(FilledButton, 'Open Wallet'),
         );
-        expect(connectButton.onPressed, isNull);
+        expect(openButton.onPressed, isNull);
       },
     );
 
-    testWidgets('connect with valid address that returns null shows error', (
-      tester,
-    ) async {
+    testWidgets('a valid address opens the wallet without a passkey and '
+        'navigates back to main', (tester) async {
       tester.view.physicalSize = const Size(800, 2000);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() => tester.view.reset());
 
-      final walletOps = MockWalletConnectionOperations()
-        ..authenticateResult = WalletConnectionFixtures.authenticateResult()
-        ..connectResult = null;
-      final h = _buildHarness(walletOps: walletOps);
-
+      final h = _buildHarness(withRouter: true);
       await tester.pumpWidget(h.widget);
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byType(TextField),
         WalletConnectionFixtures.defaultContractId,
       );
       await tester.pump();
 
-      await tester.tap(find.widgetWithText(FilledButton, 'Connect'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Open Wallet'));
       await tester.pumpAndSettle();
 
+      expect(find.text(_mainMarker), findsOneWidget);
+      expect(h.walletOps.connectToContractCallCount, 1);
+      expect(h.walletOps.connectCallCount, 0);
       expect(
-        find.text('Could not connect to the provided contract address'),
-        findsOneWidget,
+        h.demoState.currentState.contractId,
+        WalletConnectionFixtures.defaultContractId,
       );
+      expect(h.demoState.currentState.credentialId, isNull);
     });
 
-    testWidgets('cancellation does not show error', (tester) async {
+    testWidgets('a refused address shows the reason inline', (tester) async {
       tester.view.physicalSize = const Size(800, 2000);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() => tester.view.reset());
 
       final walletOps = MockWalletConnectionOperations()
-        ..authenticateError = makeCancelledError();
+        ..connectToContractError = const DemoError(
+          message: 'No smart account found at this address.',
+          category: DemoErrorCategory.validation,
+        );
       final h = _buildHarness(walletOps: walletOps);
 
       await tester.pumpWidget(h.widget);
@@ -466,13 +443,14 @@ void main() {
       );
       await tester.pump();
 
-      await tester.tap(find.widgetWithText(FilledButton, 'Connect'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Open Wallet'));
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Could not connect to the provided contract address'),
-        findsNothing,
+        find.text('No smart account found at this address.'),
+        findsOneWidget,
       );
+      expect(h.demoState.currentState.isConnected, isFalse);
     });
   });
 
@@ -629,15 +607,7 @@ void main() {
       expect(
         tester
             .widget<FilledButton>(
-              find.widgetWithText(FilledButton, 'Auto Connect'),
-            )
-            .onPressed,
-        isNull,
-      );
-      expect(
-        tester
-            .widget<FilledButton>(
-              find.widgetWithText(FilledButton, 'Connect via Indexer'),
+              find.widgetWithText(FilledButton, 'Connect with Passkey'),
             )
             .onPressed,
         isNull,
@@ -729,7 +699,7 @@ void main() {
         expect(
           tester
               .widget<FilledButton>(
-                find.widgetWithText(FilledButton, 'Auto Connect'),
+                find.widgetWithText(FilledButton, 'Connect with Passkey'),
               )
               .onPressed,
           isNull,
@@ -754,7 +724,7 @@ void main() {
         expect(
           tester
               .widget<FilledButton>(
-                find.widgetWithText(FilledButton, 'Auto Connect'),
+                find.widgetWithText(FilledButton, 'Connect with Passkey'),
               )
               .onPressed,
           isNotNull,
@@ -928,7 +898,7 @@ void main() {
       expect(
         tester
             .widget<FilledButton>(
-              find.widgetWithText(FilledButton, 'Auto Connect'),
+              find.widgetWithText(FilledButton, 'Connect with Passkey'),
             )
             .onPressed,
         isNotNull,

@@ -41,9 +41,9 @@ final class MockWalletConnectionOperations
   Future<OZConnectWalletResult?> Function(OZConnectWalletOptions options)?
   onConnectWallet;
 
-  OZAuthenticatePasskeyResult? authenticateResult;
-  Object? authenticateError;
-  Future<OZAuthenticatePasskeyResult> Function()? onAuthenticatePasskey;
+  Object? connectToContractError;
+  Future<OZConnectToContractResult> Function(String contractId)?
+  onConnectToContract;
 
   OZDeployPendingResult? deployResult;
   Object? deployError;
@@ -56,7 +56,7 @@ final class MockWalletConnectionOperations
   onDeployPending;
 
   int connectCallCount = 0;
-  int authenticateCallCount = 0;
+  int connectToContractCallCount = 0;
   int deployCallCount = 0;
 
   OZConnectWalletOptions? lastConnectOptions;
@@ -84,21 +84,17 @@ final class MockWalletConnectionOperations
     return r;
   }
 
+  /// Connects [contractId] headlessly (no credential) unless
+  /// [connectToContractError] is set.
   @override
-  Future<OZAuthenticatePasskeyResult> authenticatePasskey() async {
-    authenticateCallCount++;
-    final hook = onAuthenticatePasskey;
-    if (hook != null) return hook();
-    final e = authenticateError;
+  Future<OZConnectToContractResult> connectToContract(String contractId) async {
+    connectToContractCallCount++;
+    final hook = onConnectToContract;
+    if (hook != null) return hook(contractId);
+    final e = connectToContractError;
     if (e != null) throw e;
-    final r = authenticateResult;
-    if (r == null) {
-      throw StateError(
-        'MockWalletConnectionOperations: neither authenticateResult nor '
-        'authenticateError configured.',
-      );
-    }
-    return r;
+    kitConnection.setConnected(contractId, null);
+    return OZConnectToContractResult(contractId: contractId);
   }
 
   @override
@@ -212,19 +208,6 @@ final class WalletConnectionFixtures {
   }) => OZConnectWalletAmbiguous(
     credentialId: credentialId,
     candidates: candidates ?? [defaultContractId, altContractId],
-  );
-
-  /// Returns an [OZAuthenticatePasskeyResult] with fixture data.
-  static OZAuthenticatePasskeyResult authenticateResult({
-    String credentialId = defaultCredentialId,
-  }) => OZAuthenticatePasskeyResult(
-    credentialId: credentialId,
-    signature: OZWebAuthnSignature(
-      authenticatorData: Uint8List(37),
-      clientData: Uint8List(0),
-      signature: Uint8List(64),
-    ),
-    publicKey: validPublicKey,
   );
 
   /// Returns a [OZDeployPendingResult] with fixture data.

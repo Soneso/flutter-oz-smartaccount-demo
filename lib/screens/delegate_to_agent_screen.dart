@@ -32,7 +32,12 @@ import '../flows/context_rule_flow.dart'
     show ContextRuleFlow, ledgersPerDay, ledgersPerHour;
 import '../flows/delegate_to_agent_flow.dart';
 import '../flows/signer_info.dart'
-    show Ed25519SignerIdentity, SignerInfo, isConnectedPasskeyOnly;
+    show
+        Ed25519SignerIdentity,
+        SignerInfo,
+        SigningPath,
+        needsPasskeyConnection,
+        signingPathFor;
 import '../navigation/routes.dart';
 import '../state/delegate_to_agent_flow_provider.dart';
 import '../state/demo_state.dart';
@@ -678,7 +683,18 @@ class _DelegateToAgentScreenState
       });
       return;
     }
-    if (isConnectedPasskeyOnly(signers.signers)) {
+    final path = signingPathFor(
+      signers.signers,
+      connectedCredentialId: ref.read(demoStateProvider).credentialId,
+    );
+    if (path == SigningPath.none) {
+      setState(() {
+        _errorMessage = needsPasskeyConnection('Delegating to an agent');
+        _isSubmitting = false;
+      });
+      return;
+    }
+    if (path == SigningPath.connectedPasskey) {
       await _submit(flow, token, const <OZSelectedSigner>[]);
       return;
     }

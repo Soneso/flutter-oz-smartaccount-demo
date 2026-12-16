@@ -434,6 +434,9 @@ class _WalletCreationScreenState extends ConsumerState<WalletCreationScreen> {
       child: LoadingButton(
         label: 'Create Wallet',
         loadingProgress: _creationProgress,
+        enabled: !ref.watch(
+          demoStateProvider.select((s) => s.isRestoringSession),
+        ),
         action: _handleCreateWallet,
       ),
     );

@@ -30,11 +30,18 @@ import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import '../flows/approval_inbox_test_support.dart';
 
-Widget _wrap(ApprovalInboxFlowTestDeps deps, {bool isConnected = true}) {
+Widget _wrap(
+  ApprovalInboxFlowTestDeps deps, {
+  bool isConnected = true,
+  bool hasPasskey = true,
+}) {
   return ProviderScope(
     overrides: [
       demoStateProvider.overrideWith(
-        () => _ConnectedDemoStateNotifier(isConnected: isConnected),
+        () => _ConnectedDemoStateNotifier(
+          isConnected: isConnected,
+          hasPasskey: hasPasskey,
+        ),
       ),
       activityLogProvider.overrideWith(ActivityLogNotifier.new),
       // The bell-badge refresh after an action resolves through this provider;
@@ -252,6 +259,7 @@ void main() {
         activityLog: activityLog,
         resolveContractCall: () => blocking,
         resolveConnectedAccount: () => fixtureSmartAccount,
+        resolveConnectedCredential: () => 'connected-passkey',
         loadSigners: connectedPasskeyOnlySigners,
         resolvePasskeyProvider: () => null,
       );
@@ -310,6 +318,7 @@ void main() {
           activityLog: activityLog,
           resolveContractCall: () => blocking,
           resolveConnectedAccount: () => fixtureSmartAccount,
+          resolveConnectedCredential: () => 'connected-passkey',
           loadSigners: connectedPasskeyOnlySigners,
           resolvePasskeyProvider: () => null,
         );
@@ -346,6 +355,41 @@ void main() {
         await tester.pumpAndSettle();
       },
     );
+
+    testWidgets('a wallet opened by its address shows the passkey note in '
+        'place of Approve and keeps Reject', (tester) async {
+      tester.view.physicalSize = const Size(1200, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final request = buildRequest(id: 'req-headless');
+      final deps = makeInboxFlow(
+        connectedCredential: null,
+        coordination: FakeCoordinationClient(
+          pending: <CoordinationRequest>[request],
+        ),
+      );
+      await tester.pumpWidget(_wrap(deps, hasPasskey: false));
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(LoadingButton, 'Approve'), findsNothing);
+      expect(
+        find.text('Approving needs a connection with a passkey.'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.widgetWithText(LoadingButton, 'Reject'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.widgetWithText(FilledButton, 'Reject'));
+      await tester.pumpAndSettle();
+
+      expect(deps.coordination.lastRejectedId, 'req-headless');
+      expect(deps.contractCall.callCount, 0);
+    });
 
     testWidgets('reject opens the note dialog and reports the rejection', (
       tester,
@@ -612,6 +656,8 @@ void main() {
           resolveContractCall: MockContractCall.new,
           resolveConnectedAccount: () =>
               container.read(demoStateProvider).contractId,
+          resolveConnectedCredential: () =>
+              container.read(demoStateProvider).credentialId,
           loadSigners: connectedPasskeyOnlySigners,
           resolvePasskeyProvider: () => null,
         );
@@ -705,6 +751,8 @@ void main() {
           resolveContractCall: () => blockingCall,
           resolveConnectedAccount: () =>
               container.read(demoStateProvider).contractId,
+          resolveConnectedCredential: () =>
+              container.read(demoStateProvider).credentialId,
           loadSigners: connectedPasskeyOnlySigners,
           resolvePasskeyProvider: () => null,
         );
@@ -771,18 +819,25 @@ void main() {
 /// A [DemoStateNotifier] that begins connected (or not) so the screen renders
 /// the relevant branch without a real wallet connection.
 final class _ConnectedDemoStateNotifier extends DemoStateNotifier {
-  _ConnectedDemoStateNotifier({required bool isConnected})
-    : _startConnected = isConnected;
+  _ConnectedDemoStateNotifier({
+    required bool isConnected,
+    bool hasPasskey = true,
+  }) : _startConnected = isConnected,
+       _hasPasskey = hasPasskey;
 
   final bool _startConnected;
+
+  /// False models a wallet opened by its address: connected without a
+  /// credential.
+  final bool _hasPasskey;
 
   @override
   WalletConnectionState build() {
     if (_startConnected) {
-      return const WalletConnectionState(
+      return WalletConnectionState(
         isConnected: true,
         contractId: fixtureSmartAccount,
-        credentialId: 'cred',
+        credentialId: _hasPasskey ? 'cred' : null,
       );
     }
     return const WalletConnectionState.disconnected();

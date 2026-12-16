@@ -5,10 +5,9 @@
 /// here; screens must not call into the SDK directly.
 ///
 /// Connection strategies:
-/// - [autoConnect] — session restore with WebAuthn fallback.
-/// - [connectViaIndexer] — explicit WebAuthn then indexer lookup.
-/// - [connectWithAddress] — explicit WebAuthn then direct contract address.
-/// - [finalizeAmbiguous] — resolve picker selection after Ambiguous result.
+/// - [connectWithPasskey]: session restore with WebAuthn fallback.
+/// - [openWalletByAddress]: connect a contract address without a passkey.
+/// - [finalizeAmbiguous]: resolve picker selection after Ambiguous result.
 /// - [retryPendingDeploy]: deploy a pending credential and provision tokens.
 /// - [deletePendingCredential] — remove a pending credential from storage.
 /// - [loadPendingCredentials] — list pending (undeployed) credentials.
@@ -58,7 +57,7 @@ final class ConnectionResultConnected extends ConnectionResult {
   final bool restoredFromSession;
 }
 
-/// The credential is registered on more than one contract; user must pick one.
+/// The passkey reaches more than one contract; user must pick one.
 final class ConnectionResultAmbiguous extends ConnectionResult {
   /// Constructs an ambiguous result with a list of candidate contract addresses.
   const ConnectionResultAmbiguous({
@@ -69,8 +68,17 @@ final class ConnectionResultAmbiguous extends ConnectionResult {
   /// Base64URL-encoded WebAuthn credential ID.
   final String credentialId;
 
-  /// Candidate contract addresses (C-addresses) returned by the indexer.
+  /// Candidate contract addresses (C-addresses) the passkey reaches.
   final List<String> candidates;
+}
+
+/// A wallet opened by its contract address, without a passkey.
+final class AddressConnectionResult {
+  /// Constructs a result for [contractId].
+  const AddressConnectionResult({required this.contractId});
+
+  /// Smart account contract address (C-address).
+  final String contractId;
 }
 
 // ---------------------------------------------------------------------------
@@ -79,16 +87,13 @@ final class ConnectionResultAmbiguous extends ConnectionResult {
 
 /// Identifies which connection section is in-flight in the screen.
 enum ConnectionSection {
-  /// Section A — auto connect.
-  auto,
+  /// Connect with Passkey.
+  passkey,
 
-  /// Section B — connect via indexer.
-  indexer,
-
-  /// Section C — connect with explicit contract address.
+  /// Open Wallet by Address.
   address,
 
-  /// Section D — pending deployment action.
+  /// Pending deployment action.
   pending,
 }
 
@@ -143,8 +148,8 @@ abstract interface class WalletConnectionOperationsType {
     required OZConnectWalletOptions options,
   });
 
-  /// Authenticates with a passkey and returns the credential ID.
-  Future<OZAuthenticatePasskeyResult> authenticatePasskey();
+  /// Connects [contractId] without a passkey credential.
+  Future<OZConnectToContractResult> connectToContract(String contractId);
 
   /// Deploys a pending credential (retry or deferred deploy).
   Future<OZDeployPendingResult> deployPendingCredential({
@@ -173,8 +178,8 @@ final class WalletConnectionOperationsAdapter
   }) => _inner.connectWallet(options: options);
 
   @override
-  Future<OZAuthenticatePasskeyResult> authenticatePasskey() =>
-      _inner.authenticatePasskey();
+  Future<OZConnectToContractResult> connectToContract(String contractId) =>
+      _inner.connectToContract(contractId);
 
   @override
   Future<OZDeployPendingResult> deployPendingCredential({
@@ -221,20 +226,18 @@ final class WalletConnectionFlow {
   final KitConnectionReader _readConnection;
 
   // -------------------------------------------------------------------------
-  // Public: autoConnect
+  // Public: connectWithPasskey
   // -------------------------------------------------------------------------
 
   /// Connects using a saved session or triggers WebAuthn if none exists.
   ///
-  /// Path A: acquires the shared connection lock and calls
+  /// Acquires the shared connection lock and calls
   /// `connectWallet(prompt: true)`, reconciling [DemoStateNotifier] with the
   /// kit's live connection in `finally` on every outcome (including null,
   /// ambiguity, refusal, or cancellation).
-  Future<ConnectionResult?> autoConnect() {
+  Future<ConnectionResult?> connectWithPasskey() {
     return _demoState.runConnectionFlow(() async {
-      _activityLog.info(
-        'Auto connect: restoring session or prompting passkey...',
-      );
+      _activityLog.info('Connecting with a passkey...');
       try {
         final sdkResult = await reconcileConnection(
           demoState: _demoState,
@@ -244,7 +247,7 @@ final class WalletConnectionFlow {
           ),
         );
         if (sdkResult == null) {
-          _activityLog.info('Auto connect: no wallet found for this passkey.');
+          _activityLog.info('No wallet found for this passkey.');
           return null;
         }
         return await _handleConnectResult(sdkResult);
@@ -253,127 +256,41 @@ final class WalletConnectionFlow {
         rethrow;
       } catch (e) {
         final classified = classifyError(e);
-        _activityLog.error('Auto connect failed: ${classified.message}');
+        _activityLog.error('Passkey connect failed: ${classified.message}');
         rethrow;
       }
     });
   }
 
   // -------------------------------------------------------------------------
-  // Public: connectViaIndexer
+  // Public: openWalletByAddress
   // -------------------------------------------------------------------------
 
-  /// Authenticates with a passkey first, then acquires the shared connection
-  /// lock to resolve and connect the contract via the indexer.
+  /// Connects [contractAddress] without a passkey under the shared connection
+  /// lock, then refreshes balances.
   ///
-  /// Path B: calls `authenticatePasskey()`, then locks `connectWallet` +
-  /// reconciliation + balance refresh.
-  Future<ConnectionResult?> connectViaIndexer() async {
-    _activityLog.info('Connect via indexer: authenticating passkey...');
-    final OZAuthenticatePasskeyResult authResult;
-    try {
-      authResult = await _walletOperations.authenticatePasskey();
-    } on WebAuthnCancelled {
-      _activityLog.info('Passkey authentication cancelled');
-      rethrow;
-    } catch (e) {
-      final classified = classifyError(e);
-      _activityLog.error(
-        'Passkey authentication failed: ${classified.message}',
-      );
-      rethrow;
-    }
-
+  /// The SDK checks only that a contract with accepted code is at the
+  /// address. The kit's headless-connected event writes the activity log
+  /// line of a successful connect; a failure logs its reason and rethrows.
+  Future<AddressConnectionResult> openWalletByAddress(String contractAddress) {
     return _demoState.runConnectionFlow(() async {
-      _activityLog.info(
-        'Passkey authenticated. Looking up contract via indexer...',
-      );
+      final OZConnectToContractResult sdkResult;
       try {
-        final sdkResult = await reconcileConnection(
+        sdkResult = await reconcileConnection(
           demoState: _demoState,
           readConnection: _readConnection,
-          block: () => _walletOperations.connectWallet(
-            options: OZConnectWalletOptions(
-              credentialId: authResult.credentialId,
-            ),
-          ),
+          block: () => _walletOperations.connectToContract(contractAddress),
         );
-        if (sdkResult == null) {
-          _activityLog.info('Indexer: no contract found for this credential.');
-          return null;
-        }
-        return await _handleConnectResult(sdkResult);
-      } on WebAuthnCancelled {
-        _activityLog.info('Passkey authentication cancelled');
-        rethrow;
       } catch (e) {
         final classified = classifyError(e);
-        _activityLog.error('Indexer connect failed: ${classified.message}');
-        rethrow;
-      }
-    });
-  }
-
-  // -------------------------------------------------------------------------
-  // Public: connectWithAddress
-  // -------------------------------------------------------------------------
-
-  /// Authenticates with a passkey first, then acquires the shared connection
-  /// lock to connect directly to [contractAddress].
-  ///
-  /// Path C: calls `authenticatePasskey()`, then locks `connectWallet` +
-  /// reconciliation + balance refresh.
-  Future<ConnectionResultConnected?> connectWithAddress(
-    String contractAddress,
-  ) async {
-    _activityLog.info(
-      'Connect with address: authenticating passkey for '
-      '${truncateAddress(contractAddress)}...',
-    );
-    final OZAuthenticatePasskeyResult authResult;
-    try {
-      authResult = await _walletOperations.authenticatePasskey();
-    } on WebAuthnCancelled {
-      _activityLog.info('Passkey authentication cancelled');
-      rethrow;
-    } catch (e) {
-      final classified = classifyError(e);
-      _activityLog.error(
-        'Passkey authentication failed: ${classified.message}',
-      );
-      rethrow;
-    }
-
-    return _demoState.runConnectionFlow(() async {
-      _activityLog.info('Passkey authenticated. Connecting to contract...');
-      try {
-        final sdkResult = await reconcileConnection(
-          demoState: _demoState,
-          readConnection: _readConnection,
-          block: () => _walletOperations.connectWallet(
-            options: OZConnectWalletOptions(
-              credentialId: authResult.credentialId,
-              contractId: contractAddress,
-            ),
-          ),
+        _activityLog.error(
+          'Opening ${truncateAddress(contractAddress)} failed: '
+          '${classified.message}',
         );
-        if (sdkResult == null) {
-          _activityLog.info(
-            'Could not connect to the provided contract address.',
-          );
-          return null;
-        }
-        final result = await _handleConnectResult(sdkResult);
-        if (result is ConnectionResultConnected) return result;
-        return null;
-      } on WebAuthnCancelled {
-        _activityLog.info('Passkey authentication cancelled');
-        rethrow;
-      } catch (e) {
-        final classified = classifyError(e);
-        _activityLog.error('Address connect failed: ${classified.message}');
         rethrow;
       }
+      await _mainScreenFlow?.refreshBalances();
+      return AddressConnectionResult(contractId: sdkResult.contractId);
     });
   }
 

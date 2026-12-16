@@ -33,16 +33,19 @@ import '../flows/transfer_test_support.dart'
 /// so the [ApproveScreen] post-frame callback observes the connection on
 /// its first read.
 class _PreconnectedDemoState extends DemoStateNotifier {
-  _PreconnectedDemoState({this.demoTokenContractId});
+  _PreconnectedDemoState({this.demoTokenContractId, this.hasPasskey = true});
 
   final String? demoTokenContractId;
+
+  /// False models a wallet opened by its address.
+  final bool hasPasskey;
 
   @override
   WalletConnectionState build() {
     return WalletConnectionState(
       isConnected: true,
       contractId: ApproveFixtures.defaultContractId,
-      credentialId: ApproveFixtures.defaultCredentialId,
+      credentialId: hasPasskey ? ApproveFixtures.defaultCredentialId : null,
       demoTokenContractId: demoTokenContractId,
       demoTokenBalance: demoTokenContractId != null ? '100.0' : null,
     );
@@ -53,14 +56,17 @@ Widget _wrap({
   required ApproveFlow approveFlow,
   required TransferFlow transferFlow,
   bool isConnected = true,
+  bool hasPasskey = true,
   String? demoTokenContractId,
 }) {
   return ProviderScope(
     overrides: [
       if (isConnected)
         demoStateProvider.overrideWith(
-          () =>
-              _PreconnectedDemoState(demoTokenContractId: demoTokenContractId),
+          () => _PreconnectedDemoState(
+            demoTokenContractId: demoTokenContractId,
+            hasPasskey: hasPasskey,
+          ),
         )
       else
         demoStateProvider.overrideWith(DemoStateNotifier.new),
@@ -439,8 +445,9 @@ void main() {
   group('ApproveScreen: rule without policies', () {
     Future<ApproveFlowTestDeps> submit(
       WidgetTester tester,
-      MockContextRuleManager manager,
-    ) async {
+      MockContextRuleManager manager, {
+      bool hasPasskey = true,
+    }) async {
       final approveDeps = ApproveFixtures.makeFlowWithDeps();
       final transferDeps = TransferFixtures.makeFlowWithDeps(
         contextRuleManager: manager,
@@ -449,6 +456,7 @@ void main() {
         _wrap(
           approveFlow: approveDeps.flow,
           transferFlow: transferDeps.flow,
+          hasPasskey: hasPasskey,
           demoTokenContractId: ApproveFixtures.defaultTokenContract,
         ),
       );
@@ -520,6 +528,22 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expectSecondPasskeyRequired(tester);
+      expect(approveDeps.contractCall.callCount, 0);
+    });
+
+    testWidgets('a wallet opened by its address with an empty signer list '
+        'shows the passkey message and submits nothing', (tester) async {
+      final approveDeps = await submit(
+        tester,
+        MockContextRuleManager()..rules = const [],
+        hasPasskey: false,
+      );
+
+      expect(find.text('Select Signers'), findsNothing);
+      expect(
+        find.text('Approving needs a connection with a passkey.'),
+        findsOneWidget,
+      );
       expect(approveDeps.contractCall.callCount, 0);
     });
 

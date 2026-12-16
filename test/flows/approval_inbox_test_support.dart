@@ -222,11 +222,14 @@ Future<LoadAvailableSignersResult> connectedPasskeyOnlySigners(
 /// "connect a wallet" error and the listing is empty. [connectedAccount] is the
 /// C-address the flow reports as connected (used for account-scope filtering
 /// and the cross-account guard); defaults to [fixtureSmartAccount].
+/// [connectedCredential] is the connected passkey; null models a wallet opened
+/// by its address.
 ApprovalInboxFlowTestDeps makeInboxFlow({
   FakeCoordinationClient? coordination,
   MockContractCall? contractCall,
   bool connected = true,
   String? connectedAccount = fixtureSmartAccount,
+  String? connectedCredential = 'connected-passkey',
   Future<LoadAvailableSignersResult> Function(String target) loadSigners =
       connectedPasskeyOnlySigners,
   WebAuthnProvider? passkeyProvider,
@@ -243,6 +246,7 @@ ApprovalInboxFlowTestDeps makeInboxFlow({
     activityLog: activityLog,
     resolveContractCall: () => connected ? mockCall : null,
     resolveConnectedAccount: () => connected ? connectedAccount : null,
+    resolveConnectedCredential: () => connected ? connectedCredential : null,
     loadSigners: loadSigners,
     resolvePasskeyProvider: () => passkeyProvider,
   );

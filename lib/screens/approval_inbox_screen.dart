@@ -405,6 +405,9 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
     final connectedAccount = ref.watch(
       demoStateProvider.select((s) => s.contractId),
     );
+    final hasPasskey = ref.watch(
+      demoStateProvider.select((s) => s.credentialId != null),
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -450,7 +453,7 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
               _ApprovedResultsCard(results: _approved),
               const SizedBox(height: 12),
             ],
-            ..._buildContent(),
+            ..._buildContent(hasPasskey: hasPasskey),
             const SizedBox(height: 40),
           ],
         ),
@@ -458,7 +461,7 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
     );
   }
 
-  List<Widget> _buildContent() {
+  List<Widget> _buildContent({required bool hasPasskey}) {
     if (_isLoading && !_loaded) {
       return const [
         Padding(
@@ -496,6 +499,7 @@ class _ApprovalInboxScreenState extends ConsumerState<ApprovalInboxScreen> {
           loadingAction: _busyAction[request.id],
           enabled: !_actionInFlight,
           needsReport: _reportPending.contains(request.id),
+          hasPasskey: hasPasskey,
           onApprove: () => _approve(request),
           onReject: () => _reject(request),
           onRetryReport: () => _retryReport(request),
@@ -903,6 +907,7 @@ enum _InboxAction { approve, reject, retryReport }
 
 /// A single pending-escalation card with Approve and Reject actions (or a
 /// "Retry report" action once the transaction has confirmed on-chain).
+/// Without a passkey connection a note replaces Approve.
 class _RequestCard extends StatelessWidget {
   const _RequestCard({
     required this.request,
@@ -910,6 +915,7 @@ class _RequestCard extends StatelessWidget {
     required this.loadingAction,
     required this.enabled,
     required this.needsReport,
+    required this.hasPasskey,
     required this.onApprove,
     required this.onReject,
     required this.onRetryReport,
@@ -920,6 +926,10 @@ class _RequestCard extends StatelessWidget {
   final _InboxAction? loadingAction;
   final bool enabled;
   final bool needsReport;
+
+  /// False for a wallet opened by its address: approving signs with the
+  /// connected passkey only.
+  final bool hasPasskey;
   final Future<void> Function() onApprove;
   final Future<void> Function() onReject;
   final Future<void> Function() onRetryReport;
@@ -1058,13 +1068,18 @@ class _RequestCard extends StatelessWidget {
     return Row(
       children: [
         Expanded(
-          child: LoadingButton(
-            label: 'Approve',
-            loadingLabel: 'Approving...',
-            isLoading: loadingAction == _InboxAction.approve,
-            enabled: canApprove,
-            action: onApprove,
-          ),
+          child: hasPasskey
+              ? LoadingButton(
+                  label: 'Approve',
+                  loadingLabel: 'Approving...',
+                  isLoading: loadingAction == _InboxAction.approve,
+                  enabled: canApprove,
+                  action: onApprove,
+                )
+              : Text(
+                  ApprovalInboxFlow.noPasskeyError,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
         ),
         const SizedBox(width: 12),
         Expanded(
