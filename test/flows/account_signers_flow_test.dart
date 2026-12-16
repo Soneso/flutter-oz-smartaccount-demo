@@ -6,6 +6,7 @@
 /// - Empty rule list returns an empty result and logs `0 unique signer(s)`.
 /// - Not-connected branch short-circuits without an SDK call.
 /// - Failure path classifies and logs the error, then rethrows.
+/// - Which passkey signers this device can confirm, and the confirmation.
 library;
 
 import 'dart:typed_data';
@@ -15,6 +16,7 @@ import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import 'account_signers_test_support.dart';
+import 'passkey_test_support.dart';
 import 'transfer_test_support.dart' show MockNetworkError;
 
 // ---------------------------------------------------------------------------
@@ -244,6 +246,185 @@ void main() {
       expect(entries.length, 2);
       expect(entries[0].signer, isA<OZExternalSigner>());
       expect(entries[1].signer, isA<OZDelegatedSigner>());
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Scenario 6: passkeys this device can confirm
+  // -------------------------------------------------------------------------
+
+  group('AccountSignersFlow: confirm on this device', () {
+    const contractId = AccountSignersFixtures.defaultContractId;
+    final connected = testPasskey(seed: 0x10);
+    final added = testPasskey(seed: 0x40);
+
+    Future<String?> confirmIdOf(
+      AccountSignersFlowTestDeps deps,
+      OZSmartAccountSigner signer,
+    ) async {
+      deps.contextRuleManager.rules = <OZParsedContextRule>[
+        makeRule(id: 0, name: 'default', signers: [connected]),
+        makeRule(id: 1, name: 'added', signers: [signer]),
+      ];
+      final entries = await deps.flow.loadAccountSigners();
+      return entries
+          .singleWhere((e) => e.signer.uniqueKey == signer.uniqueKey)
+          .confirmCredentialId;
+    }
+
+    AccountSignersFlowTestDeps makeDeps({String walletId = contractId}) =>
+        AccountSignersFixtures.makeFlowWithDeps(
+          contractId: walletId,
+          credentialId: passkeyId(connected),
+        );
+
+    test('an added passkey without a record carries its credential ID',
+        () async {
+      final deps = makeDeps();
+      expect(await confirmIdOf(deps, added), passkeyId(added));
+    });
+
+    test('the connected passkey and non-passkey signers carry none', () async {
+      final deps = makeDeps();
+      final delegated =
+          OZDelegatedSigner(AccountSignersFixtures.delegatedAddress1);
+      deps.contextRuleManager.rules = <OZParsedContextRule>[
+        makeRule(id: 0, name: 'default', signers: [connected, delegated]),
+      ];
+
+      final entries = await deps.flow.loadAccountSigners();
+
+      expect(entries.map((e) => e.confirmCredentialId), [null, null]);
+    });
+
+    test('the passkey that created the connected wallet carries none',
+        () async {
+      final deps = makeDeps(walletId: FakePasskeyRecords.walletCreatedBy(added));
+      expect(await confirmIdOf(deps, added), isNull);
+      expect(deps.passkeyRecords.getCalls, contains(passkeyId(added)));
+    });
+
+    test('a record approving the connected wallet hides the button', () async {
+      final deps = makeDeps();
+      deps.passkeyRecords.records[passkeyId(added)] =
+          approvedRecord(added, contractId);
+      expect(await confirmIdOf(deps, added), isNull);
+    });
+
+    test('a record that does not approve the connected wallet keeps it',
+        () async {
+      final deps = makeDeps();
+      final records = deps.passkeyRecords.records;
+
+      records[passkeyId(added)] = approvedRecord(
+        added,
+        FakePasskeyRecords.walletCreatedBy(connected),
+      );
+      expect(await confirmIdOf(deps, added), passkeyId(added));
+
+      final pending = approvedRecord(added, contractId);
+      records[passkeyId(added)] = pending.copyWith(
+        deploymentStatus: OZCredentialDeploymentStatus.pending,
+      );
+      expect(await confirmIdOf(deps, added), passkeyId(added));
+
+      records[passkeyId(added)] = OZStoredCredential(
+        credentialId: passkeyId(added),
+        publicKey: pending.publicKey,
+        contractId: contractId,
+        deploymentStatus: OZCredentialDeploymentStatus.deployed,
+      );
+      expect(await confirmIdOf(deps, added), passkeyId(added));
+    });
+
+    test('a passkey of another verifier carries none', () async {
+      final deps = makeDeps();
+      deps.passkeyRecords.webauthnVerifierAddress =
+          'CAW2Z46INPO5VIJEILMYSSEOLBVJIIII5GOE3TN5EUURSRM2FJCF7AJ6';
+      expect(await confirmIdOf(deps, added), isNull);
+    });
+
+    test('no passkey connection shows no button', () async {
+      final deps = makeDeps();
+      deps.demoState.applyConnection(contractId, null);
+      expect(await confirmIdOf(deps, added), isNull);
+      expect(deps.passkeyRecords.getCalls, isEmpty);
+    });
+
+    test('a failed record read shows no button and logs info', () async {
+      final deps = makeDeps();
+      deps.passkeyRecords.getErrors[passkeyId(added)] =
+          const SmartAccountStorageReadFailed('Storage locked');
+
+      expect(await confirmIdOf(deps, added), isNull);
+      expect(
+        deps.logEntries.where(
+          (e) =>
+              e.level == LogLevel.info &&
+              e.message.contains('Could not check passkey') &&
+              e.message.contains('Storage locked'),
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('a cancellation during the check escapes', () async {
+      final deps = makeDeps();
+      deps.passkeyRecords.getErrors[passkeyId(added)] =
+          const WebAuthnCancelled();
+
+      await expectLater(
+        confirmIdOf(deps, added),
+        throwsA(isA<WebAuthnCancelled>()),
+      );
+    });
+
+    test('confirmPasskey confirms and logs the stored rule', () async {
+      final deps = makeDeps();
+
+      final error = await deps.flow.confirmPasskey(passkeyId(added));
+
+      expect(error, isNull);
+      expect(deps.passkeyRecords.confirmCalls, [passkeyId(added)]);
+      expect(
+        deps.logEntries.where(
+          (e) =>
+              e.level == LogLevel.success &&
+              e.message.contains('can now connect on this device') &&
+              e.message.contains('context rule #2'),
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('confirmPasskey returns and logs the SDK error', () async {
+      final deps = makeDeps();
+      deps.passkeyRecords.confirmError = const SmartAccountSignerNotFound(
+        'No unexpired rule holds the passkey.',
+      );
+
+      final error = await deps.flow.confirmPasskey(passkeyId(added));
+
+      expect(error, contains('No unexpired rule holds the passkey.'));
+      expect(
+        deps.logEntries.where(
+          (e) =>
+              e.level == LogLevel.error &&
+              e.message.contains('No unexpired rule holds the passkey.'),
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('a cancelled prompt ends the confirmation with an info entry',
+        () async {
+      final deps = makeDeps();
+      deps.passkeyRecords.confirmError = const WebAuthnCancelled();
+
+      final error = await deps.flow.confirmPasskey(passkeyId(added));
+
+      expect(error, 'Passkey authentication cancelled');
+      expect(deps.logEntries.last.level, LogLevel.info);
     });
   });
 }

@@ -6,6 +6,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -20,6 +21,7 @@ import 'package:smart_account_demo/widgets/context_rule_card.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import '../flows/context_rule_test_support.dart';
+import '../flows/passkey_test_support.dart';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -332,6 +334,51 @@ void main() {
     bool removeDisabled(WidgetTester tester) => tester
         .widgetList<ContextRuleCard>(find.byType(ContextRuleCard))
         .every((card) => card.onRemove == null);
+
+    testWidgets('removing a rule deletes the records of the passkeys the '
+        'loaded rule holds', (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      final connected = OZExternalSigner(
+        FakePasskeyRecords().webauthnVerifierAddress,
+        Uint8List.fromList([
+          ...ContextRuleFixtures.makeWebAuthnPublicKey(),
+          // The credential ID of the connected passkey, fixtureCredentialId.
+          ...utf8.encode('test-credential-id-fixture'),
+        ]),
+      );
+      final added = testPasskey(seed: 0x40);
+      final records = FakePasskeyRecords();
+      records.records[passkeyId(added)] =
+          approvedRecord(added, fixtureContractId, contextRuleId: 2);
+      final mgr = MockContextRuleFlowManager()
+        ..rules = [
+          makeRule(id: 0, signers: [connected]),
+          makeRule(id: 2, signers: [added]),
+        ]
+        ..removeResult = successResult();
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        manager: mgr,
+        passkeyRecords: records,
+      );
+      await tester.pumpWidget(_wrapWithFlow(deps.flow));
+      await tester.pump();
+      await tester.pump();
+      // At removal only the connected passkey signs, so no picker opens.
+      mgr.rules = [makeRule(id: 0, signers: [connected])];
+
+      await tester.tap(find.text('Remove Rule').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+
+      expect(mgr.lastRemovedId, 2);
+      expect(records.deleteCalls, [passkeyId(added)]);
+    });
 
     testWidgets(
       'a sole Stellar account signer goes through the picker, not the '

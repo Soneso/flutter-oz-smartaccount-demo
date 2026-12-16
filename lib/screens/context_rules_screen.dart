@@ -226,7 +226,7 @@ class _ContextRulesScreenState extends ConsumerState<ContextRulesScreen> {
       // If there is only the connected passkey (single-signer path), remove
       // directly without the picker.
       if (isConnectedPasskeyOnly(availableSigners)) {
-        await _executeRemoval(rule.id, const <OZSelectedSigner>[]);
+        await _executeRemoval(rule, const <OZSelectedSigner>[]);
         return;
       }
 
@@ -289,9 +289,9 @@ class _ContextRulesScreenState extends ConsumerState<ContextRulesScreen> {
         body: () async {
           final selected = await flow.buildSelectedSigners(selectedSigners);
           if (flow.isSinglePasskeyRemoval(selected)) {
-            await _executeRemoval(rule.id, const <OZSelectedSigner>[]);
+            await _executeRemoval(rule, const <OZSelectedSigner>[]);
           } else {
-            await _executeRemoval(rule.id, selected);
+            await _executeRemoval(rule, selected);
           }
         },
       );
@@ -308,11 +308,12 @@ class _ContextRulesScreenState extends ConsumerState<ContextRulesScreen> {
   }
 
   Future<void> _executeRemoval(
-    int ruleId,
+    OZParsedContextRule rule,
     List<OZSelectedSigner> selectedSigners,
   ) async {
     final flow = _flow;
     if (flow == null) return;
+    final ruleId = rule.id;
 
     setState(() {
       _isRemoving = true;
@@ -325,6 +326,7 @@ class _ContextRulesScreenState extends ConsumerState<ContextRulesScreen> {
         ruleId: ruleId,
         selectedSigners: selectedSigners,
         currentRuleCount: _rules.length,
+        ruleSigners: rule.signers,
       );
       if (mounted) {
         setState(() {

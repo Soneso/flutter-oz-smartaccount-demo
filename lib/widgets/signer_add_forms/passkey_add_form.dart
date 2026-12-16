@@ -170,6 +170,7 @@ class _PasskeyAddFormState extends State<PasskeyAddForm> {
         type: StagedSignerType.passkey,
         identifier: info.displayValue,
         signer: signer,
+        registeredInForm: true,
       );
       final addError = widget.onAddSigner(staged);
       var announce = false;

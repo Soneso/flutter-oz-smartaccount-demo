@@ -7,12 +7,20 @@
 ///    message, and no Done button.
 /// 3. Failure variant renders "Update Failed", the error message, the
 ///    failed-step descriptor, and no Done button.
+/// 4. Passkey confirmation offers render on a failed result, run on tap,
+///    and show a failed confirmation's message.
 library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:smart_account_demo/flows/context_rule_builder_types.dart'
+    show PasskeyConfirmOffer;
 import 'package:smart_account_demo/flows/context_rule_edit_types.dart';
+import 'package:smart_account_demo/util/format_utils.dart' show redactId;
 import 'package:smart_account_demo/widgets/edit_success_card.dart';
+
+Future<String?> _noConfirm(PasskeyConfirmOffer offer) =>
+    throw StateError('No offer is shown.');
 
 Widget _wrap(Widget child) {
   return MaterialApp(
@@ -43,6 +51,8 @@ void main() {
     await tester.pumpWidget(_wrap(EditSuccessCard(
       result: result,
       onDone: () => doneTapped = true,
+      confirmOffers: const [],
+      onConfirmOffer: _noConfirm,
     )));
     await tester.pump();
 
@@ -73,6 +83,8 @@ void main() {
         transactionHashes: ['hash-a', 'hash-b'],
       ),
       onDone: () => doneTapped = true,
+      confirmOffers: const [],
+      onConfirmOffer: _noConfirm,
     )));
     await tester.pump();
 
@@ -114,6 +126,8 @@ void main() {
     await tester.pumpWidget(_wrap(EditSuccessCard(
       result: result,
       onDone: () {},
+      confirmOffers: const [],
+      onConfirmOffer: _noConfirm,
     )));
     await tester.pump();
 
@@ -144,6 +158,8 @@ void main() {
     await tester.pumpWidget(_wrap(EditSuccessCard(
       result: result,
       onDone: () {},
+      confirmOffers: const [],
+      onConfirmOffer: _noConfirm,
     )));
     await tester.pump();
 
@@ -154,5 +170,77 @@ void main() {
     expect(find.text('rejected by contract'), findsOneWidget);
     expect(find.text('Failed at: Updating rule name'), findsOneWidget);
     expect(find.text('Done'), findsNothing);
+  });
+
+  testWidgets('offers: rows on a failed result run the confirmation and show '
+      'its error', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    const added = 'QEFCQ0RFRkdISUpLTE1OT1BRUlM';
+    const removed = 'YGFiY2RlZmdoaWprbG1ub3BxcnM';
+    final tapped = <PasskeyConfirmOffer>[];
+    final semantics = tester.ensureSemantics();
+
+    await tester.pumpWidget(_wrap(EditSuccessCard(
+      result: const ContextRuleEditResult(
+        success: false,
+        completedOperations: 1,
+        totalOperations: 2,
+        partialDueToAuthGuard: false,
+        authGuardMessage: null,
+        error: 'boom',
+        failedStep: 'Adding signer 2 of 2',
+      ),
+      onDone: () {},
+      confirmOffers: const [
+        PasskeyConfirmOffer(credentialId: added),
+        PasskeyConfirmOffer(credentialId: removed, stillSignerOf: 3),
+      ],
+      onConfirmOffer: (offer) async {
+        tapped.add(offer);
+        return 'Passkey authentication cancelled';
+      },
+    )));
+    await tester.pump();
+
+    expect(find.text('This asks for the new passkey once.'), findsOneWidget);
+    expect(
+      find.text(
+        'This passkey is still a signer of rule #3. Let it connect on this '
+        'device.',
+      ),
+      findsOneWidget,
+    );
+    const button = 'Let this passkey connect on this device';
+    expect(find.text(button), findsNWidgets(2));
+    expect(
+      find.bySemanticsLabel('Passkey ${redactId(removed)}\n$button'),
+      findsOneWidget,
+    );
+    for (final node in find.text(button).evaluate()) {
+      expect(
+        tester.getSemantics(find.byWidget(node.widget)),
+        matchesSemantics(
+          label: button,
+          isButton: true,
+          hasTapAction: true,
+          hasEnabledState: true,
+          isEnabled: true,
+          isFocusable: true,
+          hasFocusAction: true,
+        ),
+      );
+    }
+
+    await tester.tap(find.text(button).last);
+    await tester.pumpAndSettle();
+
+    expect(tapped.map((o) => o.credentialId), [removed]);
+    expect(find.text('Passkey authentication cancelled'), findsOneWidget);
+    semantics.dispose();
   });
 }

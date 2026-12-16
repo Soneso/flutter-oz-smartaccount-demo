@@ -8,6 +8,7 @@ library;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../flows/context_rule_flow.dart';
+import '../flows/passkey_confirmation.dart';
 import 'activity_log_state.dart';
 import 'demo_state.dart';
 
@@ -39,5 +40,10 @@ ContextRuleFlow? buildContextRuleFlow({
     activityLog: activityLog,
     contextRuleManager: ContextRuleManagerFlowAdapter(kit),
     environment: ContextRuleBuilderEnvironmentAdapter(kit),
+    passkeyConfirmation: PasskeyConfirmation(
+      records: PasskeyRecordsAdapter(kit),
+      demoState: demoState,
+      activityLog: activityLog,
+    ),
   );
 }

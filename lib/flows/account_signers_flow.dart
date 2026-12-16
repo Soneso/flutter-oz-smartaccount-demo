@@ -9,7 +9,9 @@
 /// [ContextRuleManagerType.listContextRules], deduplicates signers by
 /// [OZSmartAccountBuilders.getSignerKey] (preserving insertion order via a
 /// [LinkedHashMap]), and groups each unique signer with the rules that
-/// reference it.
+/// reference it. A passkey signer this device can confirm for the connected
+/// wallet carries its credential ID, and [AccountSignersFlow.confirmPasskey]
+/// confirms it through [PasskeyConfirmation].
 library;
 
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
@@ -17,6 +19,7 @@ import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 import '../state/activity_log_state.dart';
 import '../state/demo_state.dart';
 import '../util/error_utils.dart';
+import 'passkey_confirmation.dart';
 import 'transfer_flow.dart' show ContextRuleManagerType;
 
 // ---------------------------------------------------------------------------
@@ -34,6 +37,7 @@ final class SignerEntry {
   const SignerEntry({
     required this.signer,
     required this.contextRules,
+    this.confirmCredentialId,
   });
 
   /// The on-chain signer identity (delegated, passkey, or Ed25519).
@@ -42,6 +46,10 @@ final class SignerEntry {
   /// Every context rule that references [signer], in the order rules were
   /// returned by the SDK.
   final List<OZParsedContextRule> contextRules;
+
+  /// The passkey's credential ID when this device can confirm [signer] for
+  /// the connected wallet, null otherwise.
+  final String? confirmCredentialId;
 }
 
 // ---------------------------------------------------------------------------
@@ -60,18 +68,22 @@ final class AccountSignersFlow {
   /// [demoState] and [activityLog] are the Riverpod notifiers. The flow
   /// reads connection state from [demoState] to decide whether to issue any
   /// SDK calls. [contextRuleManager] is the adapter used to enumerate
-  /// on-chain context rules.
+  /// on-chain context rules. [passkeyConfirmation] decides which passkey
+  /// signers this device can confirm and confirms them.
   AccountSignersFlow({
     required DemoStateNotifier demoState,
     required ActivityLogNotifier activityLog,
     required ContextRuleManagerType contextRuleManager,
+    required PasskeyConfirmation passkeyConfirmation,
   })  : _demoState = demoState,
         _activityLog = activityLog,
-        _contextRuleManager = contextRuleManager;
+        _contextRuleManager = contextRuleManager,
+        _passkeyConfirmation = passkeyConfirmation;
 
   final DemoStateNotifier _demoState;
   final ActivityLogNotifier _activityLog;
   final ContextRuleManagerType _contextRuleManager;
+  final PasskeyConfirmation _passkeyConfirmation;
 
   // ---- Re-entrancy guard ----
 
@@ -87,6 +99,9 @@ final class AccountSignersFlow {
   ///
   /// Returns an empty list when the wallet is not connected; in that branch
   /// no SDK call is issued and no log entry is emitted.
+  ///
+  /// Each entry carries [SignerEntry.confirmCredentialId] when this device
+  /// can confirm its passkey for the connected wallet.
   ///
   /// On success, logs an info entry of the form:
   /// `Loaded {N} unique signer(s) from {M} context rule(s)`.
@@ -137,24 +152,35 @@ final class AccountSignersFlow {
         }
       }
 
-      final entries = accumulator.values
-          .map(
-            (a) => SignerEntry(
-              signer: a.signer,
-              contextRules: List<OZParsedContextRule>.unmodifiable(a.rules),
-            ),
-          )
-          .toList(growable: false);
+      final entries = <SignerEntry>[
+        for (final a in accumulator.values)
+          SignerEntry(
+            signer: a.signer,
+            contextRules: List<OZParsedContextRule>.unmodifiable(a.rules),
+            confirmCredentialId: await _passkeyConfirmation
+                .confirmableCredentialId(a.signer),
+          ),
+      ];
 
       _activityLog.info(
         'Loaded ${entries.length} unique signer(s) '
         'from ${rules.length} context rule(s)',
       );
-      return entries;
+      return entries.toList(growable: false);
     } finally {
       _isLoading = false;
     }
   }
+
+  // -------------------------------------------------------------------------
+  // Public: confirmPasskey
+  // -------------------------------------------------------------------------
+
+  /// Confirms the passkey [credentialId] on this device for the connected
+  /// wallet. Logs the result or the error; returns null on success,
+  /// otherwise the message for display.
+  Future<String?> confirmPasskey(String credentialId) =>
+      _passkeyConfirmation.confirm(credentialId);
 }
 
 // ---------------------------------------------------------------------------

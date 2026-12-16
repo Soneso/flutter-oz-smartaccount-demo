@@ -22,6 +22,7 @@
 /// - [readPolicyParams]            — read on-chain policy parameters.
 /// - [resolveEditDiffExpiry]       — resolve edit-diff expiry offset to absolute.
 /// - [submitContextRuleEdits]      — apply an [ContextRuleEditDiff] sequentially.
+/// - [confirmPasskey]:             let an offered passkey connect on this device.
 library;
 
 import 'dart:math';
@@ -40,11 +41,12 @@ import '../util/policy_type.dart';
 import '../util/recording_webauthn_provider.dart';
 import '../util/selected_signer_builder.dart' show SelectedSignerBuilder;
 import 'context_rule_builder_types.dart'
-    show ContextRuleResult, FlowPolicyEntry;
+    show ContextRuleResult, FlowPolicyEntry, PasskeyConfirmOffer;
 import 'context_rule_edit_types.dart';
 import 'context_rule_edit_types.dart' as edit_types;
 import 'context_rule_flow_adapters.dart';
 import 'multi_signer_registrar.dart';
+import 'passkey_confirmation.dart';
 import 'signer_info.dart'
     show
         Ed25519SignerIdentity,
@@ -79,22 +81,29 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   /// reach kit-level singletons (WebAuthn provider, verifier addresses,
   /// Soroban server). Tests that only exercise the read / removal paths may
   /// leave it null.
+  ///
+  /// [passkeyConfirmation] offers the passkeys a creation or edit leaves
+  /// without a record on this device and deletes the records of removed
+  /// passkeys. Without it no offer is made and no record is touched.
   ContextRuleFlow({
     required DemoStateNotifier demoState,
     required ActivityLogNotifier activityLog,
     required ContextRuleFlowManagerType contextRuleManager,
     ContextRuleBuilderEnvironmentType? environment,
+    PasskeyConfirmation? passkeyConfirmation,
     Random? secureRandom,
   }) : _demoState = demoState,
        _activityLog = activityLog,
        _contextRuleManager = contextRuleManager,
        _environment = environment,
+       _passkeyConfirmation = passkeyConfirmation,
        _secureRandom = secureRandom ?? Random.secure();
 
   final DemoStateNotifier _demoState;
   final ActivityLogNotifier _activityLog;
   final ContextRuleFlowManagerType _contextRuleManager;
   final ContextRuleBuilderEnvironmentType? _environment;
+  final PasskeyConfirmation? _passkeyConfirmation;
   final Random _secureRandom;
 
   // ---- MultiSignerRegistrar ----
@@ -145,6 +154,10 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   /// depth against a stale screen-level guard) and throws a
   /// [DemoError] tagged [DemoErrorCategory.validation].
   ///
+  /// [ruleSigners] are the signers of the rule as the caller loaded it.
+  /// After the removal, the records this device holds for its passkeys are
+  /// deleted where the SDK allows it.
+  ///
   /// On success, returns the [OZTransactionResult] from the SDK so the screen
   /// can display the hash. On failure, throws a [DemoError] whose
   /// [DemoError.message] is sanitised for UI display; the raw underlying
@@ -155,6 +168,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
     required int ruleId,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
     int? currentRuleCount,
+    List<OZSmartAccountSigner> ruleSigners = const <OZSmartAccountSigner>[],
   }) async {
     if (currentRuleCount != null && currentRuleCount <= 1) {
       throw const DemoError(
@@ -188,6 +202,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
       _activityLog.success(
         'Context rule removed. Hash: ${truncateAddress(hash)}',
       );
+      await _passkeyConfirmation?.deleteRecordsOfRemoved(ruleSigners);
       return result;
     } finally {
       _isRemoving = false;
@@ -392,6 +407,10 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   /// true when the transaction is confirmed. On failure, [error] carries
   /// a sanitised user-facing string suitable for direct display.
   ///
+  /// [registeredPasskeys] are the signers among [signers] that the form
+  /// registered. After a confirmed creation the result offers those this
+  /// device can confirm for the connected wallet.
+  ///
   /// Throws [StateError] when another submission is already in flight.
   Future<ContextRuleResult> addContextRule({
     required OZContextRuleType contextType,
@@ -400,6 +419,8 @@ final class ContextRuleFlow with MultiSignerRegistrar {
     required List<OZSmartAccountSigner> signers,
     required List<FlowPolicyEntry> policies,
     List<OZSelectedSigner> selectedSigners = const <OZSelectedSigner>[],
+    List<OZSmartAccountSigner> registeredPasskeys =
+        const <OZSmartAccountSigner>[],
   }) async {
     if (_isSubmittingRule) {
       throw StateError('A context-rule submission is already in progress.');
@@ -461,7 +482,11 @@ final class ContextRuleFlow with MultiSignerRegistrar {
       _activityLog.success(
         'Context rule created successfully. Hash: ${truncateAddress(hash)}',
       );
-      return ContextRuleResult(success: true, hash: hash);
+      return ContextRuleResult(
+        success: true,
+        hash: hash,
+        confirmOffers: await _offersForAdded(registeredPasskeys),
+      );
     } finally {
       _isSubmittingRule = false;
     }
@@ -857,6 +882,11 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   /// selection before the next step; a null answer, or no [reselect], stops
   /// the edit there.
   ///
+  /// Every result after applied signer steps carries
+  /// [ContextRuleEditResult.confirmOffers]: the added passkeys the form
+  /// registered, and the removed passkeys whose record this device deleted
+  /// while another unexpired rule still holds them.
+  ///
   /// Throws [StateError] when another edit submission is already in
   /// flight.
   Future<ContextRuleEditResult> submitContextRuleEdits({
@@ -878,6 +908,16 @@ final class ContextRuleFlow with MultiSignerRegistrar {
     var completed = 0;
     var selection = selectedSigners;
     var requirement = selectedFor;
+    final addedPasskeys = <OZSmartAccountSigner>[];
+    final removedSigners = <OZSmartAccountSigner>[];
+
+    Future<ContextRuleEditResult> finish(ContextRuleEditResult result) =>
+        _withPasskeyFollowUps(
+          result,
+          ruleId: ruleId,
+          addedPasskeys: addedPasskeys,
+          removedSigners: removedSigners,
+        );
 
     void progress() => onProgress('Updating rule #$ruleId...');
 
@@ -899,7 +939,22 @@ final class ContextRuleFlow with MultiSignerRegistrar {
         );
       }
       if (_sameRequiredSigners(signers.requirement, requirement)) return null;
-      final fresh = await reselect?.call(signers);
+      final List<OZSelectedSigner>? fresh;
+      try {
+        fresh = await reselect?.call(signers);
+      } on WebAuthnCancelled {
+        rethrow;
+      } catch (e) {
+        // A failed selection ends the edit like a failed step, so the
+        // follow-ups of the steps already applied still run.
+        return _editFailureFromException(
+          completedOps: completed,
+          totalOps: totalOps,
+          failedStep: stepName,
+          error: e,
+          hashes: hashes,
+        );
+      }
       if (fresh == null) {
         return _editFailure(
           completedOps: completed,
@@ -951,7 +1006,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
             selectedSigners: selection,
           ),
         );
-        if (f != null) return f;
+        if (f != null) return await finish(f);
       }
 
       // Step 2: remove existing signers.
@@ -974,7 +1029,8 @@ final class ContextRuleFlow with MultiSignerRegistrar {
             selectedSigners: selection,
           ),
         );
-        if (f != null) return f;
+        if (f != null) return await finish(f);
+        removedSigners.add(entry.signer);
       }
 
       // Step 3: add new signers.
@@ -988,7 +1044,8 @@ final class ContextRuleFlow with MultiSignerRegistrar {
             selectedSigners: selection,
           ),
         );
-        if (f != null) return f;
+        if (f != null) return await finish(f);
+        if (entry.registeredInForm) addedPasskeys.add(entry.signer);
       }
 
       // Step 4: auth-context guard. Adding signers invalidates the auth
@@ -996,10 +1053,12 @@ final class ContextRuleFlow with MultiSignerRegistrar {
       // pauses here and reports a partial-success result. The screen reloads
       // from chain so the user can resubmit the remaining diff.
       if (diff.newSigners.isNotEmpty && _hasPolicyOrExpiryWork(diff)) {
-        return _authGuardPartialResult(
-          completed: completed,
-          totalOps: totalOps,
-          hashes: hashes,
+        return await finish(
+          _authGuardPartialResult(
+            completed: completed,
+            totalOps: totalOps,
+            hashes: hashes,
+          ),
         );
       }
 
@@ -1025,7 +1084,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
             selectedSigners: selection,
           ),
         );
-        if (f != null) return f;
+        if (f != null) return await finish(f);
       }
 
       // Step 6: add new policies.
@@ -1048,7 +1107,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
             selectedSigners: selection,
           ),
         );
-        if (f != null) return f;
+        if (f != null) return await finish(f);
       }
 
       // Step 7: modified policies. Threshold-only changes use the policy's
@@ -1079,7 +1138,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
               selectedSigners: selection,
             ),
           );
-          if (f != null) return f;
+          if (f != null) return await finish(f);
           continue;
         }
 
@@ -1095,7 +1154,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
           totalOps: totalOps,
           hashes: hashes,
         );
-        if (preflight != null) return preflight;
+        if (preflight != null) return await finish(preflight);
 
         final fRemove = await step(
           stepName: removeStep,
@@ -1105,7 +1164,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
             selectedSigners: selection,
           ),
         );
-        if (fRemove != null) return fRemove;
+        if (fRemove != null) return await finish(fRemove);
 
         final fAdd = await step(
           stepName: readdStep,
@@ -1116,7 +1175,7 @@ final class ContextRuleFlow with MultiSignerRegistrar {
             selectedSigners: selection,
           ),
         );
-        if (fAdd != null) return fAdd;
+        if (fAdd != null) return await finish(fAdd);
       }
 
       // Step 8: expiry update.
@@ -1129,21 +1188,23 @@ final class ContextRuleFlow with MultiSignerRegistrar {
             selectedSigners: selection,
           ),
         );
-        if (f != null) return f;
+        if (f != null) return await finish(f);
       }
 
       _activityLog.success(
         'All $completed edit operation(s) completed successfully',
       );
-      return ContextRuleEditResult(
-        success: true,
-        completedOperations: completed,
-        totalOperations: totalOps,
-        partialDueToAuthGuard: false,
-        authGuardMessage: null,
-        error: null,
-        failedStep: null,
-        transactionHashes: List<String>.unmodifiable(hashes),
+      return await finish(
+        ContextRuleEditResult(
+          success: true,
+          completedOperations: completed,
+          totalOperations: totalOps,
+          partialDueToAuthGuard: false,
+          authGuardMessage: null,
+          error: null,
+          failedStep: null,
+          transactionHashes: List<String>.unmodifiable(hashes),
+        ),
       );
     } finally {
       _isSubmittingEdits = false;
@@ -1169,8 +1230,145 @@ final class ContextRuleFlow with MultiSignerRegistrar {
   }
 
   // -------------------------------------------------------------------------
+  // Public: confirmPasskey
+  // -------------------------------------------------------------------------
+
+  /// Lets the offered passkey [credentialId] connect on this device: the SDK
+  /// prompts it once and saves a record that approves the connected wallet.
+  /// Logs the result or the error; returns null on success, otherwise the
+  /// message for display.
+  ///
+  /// Throws [StateError] when the flow has no [PasskeyConfirmation].
+  Future<String?> confirmPasskey(String credentialId) {
+    final confirmation = _passkeyConfirmation;
+    if (confirmation == null) {
+      throw StateError(
+        'ContextRuleFlow passkeyConfirmation is required for operation: '
+        'confirmPasskey',
+      );
+    }
+    return confirmation.confirm(credentialId);
+  }
+
+  // -------------------------------------------------------------------------
   // Private helpers
   // -------------------------------------------------------------------------
+
+  /// The offers for [passkeys] the form registered and a step added: those
+  /// this device can confirm for the connected wallet.
+  Future<List<PasskeyConfirmOffer>> _offersForAdded(
+    List<OZSmartAccountSigner> passkeys,
+  ) async {
+    final confirmation = _passkeyConfirmation;
+    if (confirmation == null) return const <PasskeyConfirmOffer>[];
+    final offers = <PasskeyConfirmOffer>[];
+    for (final signer in passkeys) {
+      final credentialId = await confirmation.confirmableCredentialId(signer);
+      if (credentialId != null) {
+        offers.add(PasskeyConfirmOffer(credentialId: credentialId));
+      }
+    }
+    return offers;
+  }
+
+  /// Deletes the records of the [removedSigners] an edit of rule [ruleId]
+  /// removed and returns [result] with the confirmation offers: the
+  /// [addedPasskeys] this device can confirm, then each removed passkey
+  /// whose record was deleted, which this device can confirm and which
+  /// another unexpired rule still holds exactly once.
+  Future<ContextRuleEditResult> _withPasskeyFollowUps(
+    ContextRuleEditResult result, {
+    required int ruleId,
+    required List<OZSmartAccountSigner> addedPasskeys,
+    required List<OZSmartAccountSigner> removedSigners,
+  }) async {
+    final confirmation = _passkeyConfirmation;
+    if (confirmation == null ||
+        (addedPasskeys.isEmpty && removedSigners.isEmpty)) {
+      return result;
+    }
+    final deleted = await confirmation.deleteRecordsOfRemoved(removedSigners);
+    final offers = await _offersForAdded(addedPasskeys);
+
+    final candidates = <({OZSmartAccountSigner signer, String credentialId})>[];
+    for (final signer in deleted) {
+      final credentialId = await confirmation.confirmableCredentialId(signer);
+      if (credentialId != null) {
+        candidates.add((signer: signer, credentialId: credentialId));
+      }
+    }
+    if (candidates.isNotEmpty) {
+      try {
+        final rules = await _contextRuleManager.listContextRules();
+        final ledger = await _requireEnvironment(
+          'submitContextRuleEdits',
+        ).getCurrentLedger();
+        for (final candidate in candidates) {
+          final holder = _lowestRuleHoldingOnce(
+            rules,
+            candidate.signer,
+            excludeRuleId: ruleId,
+            currentLedger: ledger,
+          );
+          if (holder == null) {
+            _activityLog.info(
+              'Removed passkey ${redactId(candidate.credentialId)} is not '
+              'held by another unexpired context rule.',
+            );
+            continue;
+          }
+          offers.add(
+            PasskeyConfirmOffer(
+              credentialId: candidate.credentialId,
+              stillSignerOf: holder,
+            ),
+          );
+        }
+      } on WebAuthnCancelled {
+        rethrow;
+      } catch (e) {
+        _activityLog.info(
+          'Could not reload the context rules for the removed passkeys: '
+          '${classifyError(e).message}',
+        );
+      }
+    }
+    if (offers.isEmpty) return result;
+    return ContextRuleEditResult(
+      success: result.success,
+      completedOperations: result.completedOperations,
+      totalOperations: result.totalOperations,
+      partialDueToAuthGuard: result.partialDueToAuthGuard,
+      authGuardMessage: result.authGuardMessage,
+      error: result.error,
+      failedStep: result.failedStep,
+      transactionHashes: result.transactionHashes,
+      confirmOffers: List<PasskeyConfirmOffer>.unmodifiable(offers),
+    );
+  }
+
+  /// The lowest ID among [rules], other than [excludeRuleId], that is
+  /// unexpired at [currentLedger] and holds [signer] exactly once; null when
+  /// none does.
+  static int? _lowestRuleHoldingOnce(
+    List<OZParsedContextRule> rules,
+    OZSmartAccountSigner signer, {
+    required int excludeRuleId,
+    required int currentLedger,
+  }) {
+    int? lowest;
+    for (final rule in rules) {
+      if (rule.id == excludeRuleId) continue;
+      final validUntil = rule.validUntil;
+      if (validUntil != null && validUntil < currentLedger) continue;
+      final holds = rule.signers
+          .where((s) => OZSmartAccountBuilders.signersEqual(s, signer))
+          .length;
+      if (holds != 1) continue;
+      if (lowest == null || rule.id < lowest) lowest = rule.id;
+    }
+    return lowest;
+  }
 
   /// Returns the bound environment or throws when it is missing.
   ContextRuleBuilderEnvironmentType _requireEnvironment(String operation) {

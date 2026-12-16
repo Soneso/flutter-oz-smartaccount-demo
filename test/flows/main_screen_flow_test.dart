@@ -503,7 +503,10 @@ void main() {
         credentialId: 'abcdef1234567890abcdef1234567890',
         error: Exception('RPC timeout'),
       );
-      final (level, message) = MainScreenFlow.describeKitEvent(event);
+      final (level, message) = MainScreenFlow.describeKitEvent(
+        event,
+        recordCleanupCredentialIds: {'another1234567890another1234567890'},
+      );
       expect(level, LogLevel.error);
       expect(message.toLowerCase(), contains('sync failed'));
     });

@@ -12,12 +12,14 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/flows/context_rule_flow.dart';
+import 'package:smart_account_demo/flows/passkey_confirmation.dart';
 import 'package:smart_account_demo/flows/signer_info.dart'
     show SignerInfo, SignerKind;
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
+import 'passkey_test_support.dart' show FakePasskeyRecords;
 import 'transfer_test_support.dart' show FakeOZExternalSignerManager;
 
 // ---------------------------------------------------------------------------
@@ -39,9 +41,15 @@ final class MockContextRuleFlowManager implements ContextRuleFlowManagerType {
   /// When set, [listContextRules] waits for it before answering.
   Completer<void>? listGate;
 
+  /// Called at the start of each [listContextRules] call, after
+  /// [listCallCount] is updated; tests use it to arm [listGate] or
+  /// [listError] for a specific call.
+  void Function()? onList;
+
   @override
   Future<List<OZParsedContextRule>> listContextRules() async {
     listCallCount++;
+    onList?.call();
     await listGate?.future;
     final e = listError;
     if (e != null) throw e;
@@ -597,6 +605,7 @@ final class ContextRuleFlowTestDeps {
     required this.manager,
     required this.container,
     this.environment,
+    this.passkeyRecords,
   });
 
   final ContextRuleFlow flow;
@@ -605,6 +614,7 @@ final class ContextRuleFlowTestDeps {
   final MockContextRuleFlowManager manager;
   final ProviderContainer container;
   final MockBuilderEnvironment? environment;
+  final FakePasskeyRecords? passkeyRecords;
 
   WalletConnectionState get state => demoState.currentState;
   List<LogEntry> get logEntries => container.read(activityLogProvider);
@@ -625,6 +635,7 @@ final class ContextRuleFixtures {
     String? credentialId,
     bool isConnected = true,
     MockBuilderEnvironment? environment,
+    FakePasskeyRecords? passkeyRecords,
     Random? secureRandom,
   }) {
     final container = ProviderContainer();
@@ -647,6 +658,13 @@ final class ContextRuleFixtures {
       activityLog: activityLog,
       contextRuleManager: mgr,
       environment: environment,
+      passkeyConfirmation: passkeyRecords == null
+          ? null
+          : PasskeyConfirmation(
+              records: passkeyRecords,
+              demoState: demoState,
+              activityLog: activityLog,
+            ),
       secureRandom: secureRandom,
     );
 
@@ -657,6 +675,7 @@ final class ContextRuleFixtures {
       manager: mgr,
       container: container,
       environment: environment,
+      passkeyRecords: passkeyRecords,
     );
   }
 

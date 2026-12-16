@@ -160,6 +160,7 @@ final class EditSignerEntry {
     required this.onChainId,
     required this.isOriginal,
     this.isPending = false,
+    this.registeredInForm = false,
   });
 
   /// The underlying SDK signer.
@@ -176,6 +177,9 @@ final class EditSignerEntry {
   /// locally but not yet promoted to confirmed status on-chain).
   final bool isPending;
 
+  /// True for a passkey the form registered in this edit.
+  final bool registeredInForm;
+
   /// Returns a copy of this entry with selected fields replaced.
   EditSignerEntry copyWith({
     OZSmartAccountSigner? signer,
@@ -188,6 +192,7 @@ final class EditSignerEntry {
       onChainId: onChainId ?? this.onChainId,
       isOriginal: isOriginal ?? this.isOriginal,
       isPending: isPending ?? this.isPending,
+      registeredInForm: registeredInForm,
     );
   }
 }
@@ -446,6 +451,7 @@ final class ContextRuleEditResult {
     required this.error,
     required this.failedStep,
     this.transactionHashes = const <String>[],
+    this.confirmOffers = const <PasskeyConfirmOffer>[],
   });
 
   /// True when all planned operations completed successfully.
@@ -481,4 +487,9 @@ final class ContextRuleEditResult {
 
   /// Hashes of every confirmed transaction, in execution order.
   final List<String> transactionHashes;
+
+  /// Passkeys this device can confirm after the applied steps: those the
+  /// form registered and the edit added, and those the edit removed whose
+  /// record was deleted while another unexpired rule still holds them.
+  final List<PasskeyConfirmOffer> confirmOffers;
 }

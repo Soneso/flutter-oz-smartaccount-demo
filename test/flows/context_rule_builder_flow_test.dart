@@ -6,6 +6,7 @@
 /// 3. addContextRule with expiry resolves to current + offset
 /// 4. addContextRule failure surfaces sanitised error
 /// 5. addContextRule WebAuthnCancelled returns typed result, no log leak
+/// 5a. addContextRule offers the registered passkeys this device can confirm
 /// 6. registerPasskeySigner happy path uses configured verifier
 /// 7. registerPasskeySigner WebAuthnCancelled rethrows
 /// 8. registerPasskeySigner throws DemoError when no provider
@@ -18,7 +19,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/config/demo_config.dart' as config;
 import 'package:smart_account_demo/flows/context_rule_builder_types.dart'
-    show FlowPolicyEntry;
+    show ContextRuleResult, FlowPolicyEntry;
 import 'package:smart_account_demo/flows/context_rule_flow.dart';
 import 'package:smart_account_demo/flows/ed25519_signer_identity.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
@@ -29,6 +30,7 @@ import 'package:smart_account_demo/util/format_utils.dart'
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import 'context_rule_test_support.dart';
+import 'passkey_test_support.dart';
 
 // Stellar contract address fixture for a fake Ed25519 verifier. Uses only
 // the legal base32 alphabet (A-Z + 2-7) so StrKey decoding succeeds.
@@ -270,6 +272,58 @@ void main() {
         throwsA(isA<StateError>()),
       );
       await f1;
+    });
+
+    group('confirmation offers', () {
+      final connected = testPasskey(seed: 0x10);
+      final registered = testPasskey(seed: 0x40);
+      final picked = testPasskey(seed: 0x50);
+      final approved = testPasskey(seed: 0x60);
+
+      Future<ContextRuleResult> create(
+        OZTransactionResult outcome,
+        FakePasskeyRecords records,
+      ) {
+        final deps = ContextRuleFixtures.makeFlowWithDeps(
+          manager: MockContextRuleFlowManager()..addResult = outcome,
+          environment: MockBuilderEnvironment(),
+          passkeyRecords: records,
+          credentialId: passkeyId(connected),
+        );
+        return deps.flow.addContextRule(
+          contextType: const OZContextRuleTypeDefault(),
+          name: 'rule',
+          signers: [registered, picked, approved],
+          policies: const <FlowPolicyEntry>[],
+          registeredPasskeys: [registered, approved],
+        );
+      }
+
+      test('a confirmed creation offers the registered passkeys this device '
+          'can confirm', () async {
+        final records = FakePasskeyRecords();
+        records.records[passkeyId(approved)] =
+            approvedRecord(approved, fixtureContractId);
+
+        final result = await create(successResult(hash: 'h'), records);
+
+        expect(result.success, isTrue);
+        expect(
+          result.confirmOffers.map((o) => (o.credentialId, o.stillSignerOf)),
+          [(passkeyId(registered), null)],
+        );
+        expect(records.confirmCalls, isEmpty);
+      });
+
+      test('a failed creation offers nothing', () async {
+        final records = FakePasskeyRecords();
+
+        final result = await create(failureResult(), records);
+
+        expect(result.success, isFalse);
+        expect(result.confirmOffers, isEmpty);
+        expect(records.getCalls, isEmpty);
+      });
     });
   });
 

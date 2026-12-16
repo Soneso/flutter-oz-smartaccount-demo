@@ -762,6 +762,57 @@ void main() {
       );
     });
 
+    test('deletes the records of the removed rule\'s passkeys for the '
+        'connected wallet', () async {
+      final connected = testPasskey(seed: 0x10);
+      final withRecord = testPasskey(seed: 0x40);
+      final otherWallet = testPasskey(seed: 0x50);
+      final withoutRecord = testPasskey(seed: 0x60);
+      final records = FakePasskeyRecords();
+      records.records[passkeyId(withRecord)] =
+          approvedRecord(withRecord, fixtureContractId, contextRuleId: 4);
+      records.records[passkeyId(otherWallet)] = approvedRecord(
+        otherWallet,
+        FakePasskeyRecords.walletCreatedBy(connected),
+      );
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        passkeyRecords: records,
+        credentialId: passkeyId(connected),
+      );
+      deps.manager.removeResult = successResult();
+
+      await deps.flow.removeContextRule(
+        ruleId: 4,
+        ruleSigners: [
+          withRecord,
+          otherWallet,
+          withoutRecord,
+          OZDelegatedSigner(fixtureDelegatedAddress1),
+        ],
+      );
+
+      expect(records.deleteCalls, [passkeyId(withRecord)]);
+      expect(records.records.keys, [passkeyId(otherWallet)]);
+    });
+
+    test('a failed removal deletes no record', () async {
+      final passkey = testPasskey(seed: 0x40);
+      final records = FakePasskeyRecords();
+      records.records[passkeyId(passkey)] =
+          approvedRecord(passkey, fixtureContractId, contextRuleId: 4);
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        passkeyRecords: records,
+      );
+      deps.manager.removeResult = failureResult();
+
+      await expectLater(
+        deps.flow.removeContextRule(ruleId: 4, ruleSigners: [passkey]),
+        throwsA(isA<DemoError>()),
+      );
+      expect(records.getCalls, isEmpty);
+      expect(records.deleteCalls, isEmpty);
+    });
+
     test('passes selectedSigners to manager', () async {
       final deps = ContextRuleFixtures.makeFlowWithDeps();
       deps.manager.removeResult = successResult();

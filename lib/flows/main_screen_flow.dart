@@ -492,7 +492,10 @@ class MainScreenFlow {
   /// redacted via [redactId].
   void _subscribeToKitEvents(OZSmartAccountKit kit) {
     kit.events.addListener((event) {
-      final (level, message) = describeKitEvent(event);
+      final (level, message) = describeKitEvent(
+        event,
+        recordCleanupCredentialIds: _demoState.recordCleanupCredentialIds,
+      );
       _activityLog.addEntry(message, level: level);
     });
   }
@@ -508,7 +511,14 @@ class MainScreenFlow {
   ///
   /// Credential IDs are truncated via [redactId].
   /// Transaction hashes are allowed in full (public on-chain identifiers).
-  static (LogLevel, String) describeKitEvent(OZSmartAccountEvent event) {
+  ///
+  /// A sync failure of a credential in [recordCleanupCredentialIds] is info
+  /// with the SDK's message: the record cleanup after a signer removal keeps
+  /// the record and reports no error.
+  static (LogLevel, String) describeKitEvent(
+    OZSmartAccountEvent event, {
+    Set<String> recordCleanupCredentialIds = const <String>{},
+  }) {
     if (event is OZSmartAccountEventWalletConnected) {
       final safeCredId = redactId(event.credentialId);
       return (
@@ -562,6 +572,14 @@ class MainScreenFlow {
     }
     if (event is OZSmartAccountEventCredentialSyncFailed) {
       final safeCredId = redactId(event.credentialId);
+      if (recordCleanupCredentialIds.contains(event.credentialId)) {
+        final error = event.error;
+        return (
+          LogLevel.info,
+          'Credential check for $safeCredId failed: '
+              '${error is SmartAccountException ? error.message : error}',
+        );
+      }
       return (
         LogLevel.error,
         'Credential sync failed for $safeCredId: '

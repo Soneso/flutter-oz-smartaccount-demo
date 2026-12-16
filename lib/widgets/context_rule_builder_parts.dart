@@ -466,11 +466,15 @@ class _SuccessCard extends StatelessWidget {
     required this.hash,
     required this.colorScheme,
     required this.textTheme,
+    required this.confirmOffers,
+    required this.onConfirmOffer,
   });
 
   final String hash;
   final ColorScheme colorScheme;
   final TextTheme textTheme;
+  final List<PasskeyConfirmOffer> confirmOffers;
+  final Future<String?> Function(PasskeyConfirmOffer offer) onConfirmOffer;
 
   @override
   Widget build(BuildContext context) {
@@ -526,6 +530,12 @@ class _SuccessCard extends StatelessWidget {
               ),
             ),
           ),
+          if (confirmOffers.isNotEmpty)
+            PasskeyConfirmOffers(
+              offers: confirmOffers,
+              onConfirm: onConfirmOffer,
+              color: colorScheme.successForeground,
+            ),
           const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,

@@ -193,6 +193,7 @@ final class StagedSigner {
     required this.type,
     required this.identifier,
     required this.signer,
+    this.registeredInForm = false,
   });
 
   /// The signer type as the user added it.
@@ -203,6 +204,10 @@ final class StagedSigner {
 
   /// The underlying SDK signer.
   final OZSmartAccountSigner signer;
+
+  /// True for a passkey the form registered, false for a signer picked from
+  /// the existing signers or entered by address or key.
+  final bool registeredInForm;
 
   /// Unique key for deduplication checks.
   String get uniqueKey => signer.uniqueKey;
@@ -278,6 +283,7 @@ final class ContextRuleResult {
     required this.success,
     this.hash,
     this.error,
+    this.confirmOffers = const <PasskeyConfirmOffer>[],
   });
 
   /// True on confirmed on-chain submission.
@@ -288,4 +294,25 @@ final class ContextRuleResult {
 
   /// Sanitised error message on failure.
   final String? error;
+
+  /// The passkeys the form registered for the new rule that this device can
+  /// confirm for the connected wallet.
+  final List<PasskeyConfirmOffer> confirmOffers;
+}
+
+// ---------------------------------------------------------------------------
+// Passkey confirmation offer
+// ---------------------------------------------------------------------------
+
+/// A passkey a result card offers to let connect on this device.
+final class PasskeyConfirmOffer {
+  /// Constructs an offer.
+  const PasskeyConfirmOffer({required this.credentialId, this.stillSignerOf});
+
+  /// The passkey's Base64URL credential ID.
+  final String credentialId;
+
+  /// For a passkey an edit removed: the lowest unexpired context rule that
+  /// still holds it exactly once. Null for a passkey the form registered.
+  final int? stillSignerOf;
 }

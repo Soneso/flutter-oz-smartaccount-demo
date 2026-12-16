@@ -222,6 +222,13 @@ class _ContextRuleBuilderScreenState
   bool _isSubmitting = false;
   String? _resultHash;
   String? _resultError;
+  List<PasskeyConfirmOffer> _createConfirmOffers =
+      const <PasskeyConfirmOffer>[];
+
+  // Credential IDs of the current result's offers confirmed on this screen.
+  // Their rows stay hidden when the result card is rebuilt, for example
+  // after the rule reloads; a new submission starts with none.
+  final Set<String> _confirmedPasskeys = <String>{};
 
   // ---- Lifecycle ----
 
@@ -574,6 +581,7 @@ class _ContextRuleBuilderScreenState
             signer: signer.signer,
             onChainId: null,
             isOriginal: false,
+            registeredInForm: signer.registeredInForm,
           ),
         ];
       }
@@ -843,6 +851,7 @@ class _ContextRuleBuilderScreenState
       _formError = null;
       _resultError = null;
       _editResult = null;
+      _confirmedPasskeys.clear();
     });
 
     final ContextRuleEditDiff? diff;
@@ -1179,6 +1188,10 @@ class _ContextRuleBuilderScreenState
       final flowSigners = <OZSmartAccountSigner>[
         for (final s in _signers) s.signer,
       ];
+      final registeredPasskeys = <OZSmartAccountSigner>[
+        for (final s in _signers)
+          if (s.registeredInForm) s.signer,
+      ];
 
       final result = await flow.addContextRule(
         contextType: contextType,
@@ -1187,6 +1200,7 @@ class _ContextRuleBuilderScreenState
         signers: flowSigners,
         policies: flowPolicies,
         selectedSigners: selectedSigners,
+        registeredPasskeys: registeredPasskeys,
       );
 
       if (!mounted) return;
@@ -1195,6 +1209,7 @@ class _ContextRuleBuilderScreenState
         _isSubmitting = false;
         if (result.success) {
           _resultHash = result.hash;
+          _createConfirmOffers = result.confirmOffers;
           _resultError = null;
         } else {
           _resultError = result.error ?? 'Transaction failed';
@@ -1210,6 +1225,33 @@ class _ContextRuleBuilderScreenState
       });
       _scrollToTop();
     }
+  }
+
+  // ---- Passkey confirmation offers ----
+
+  /// The [offers] whose passkey has not been confirmed on this screen.
+  List<PasskeyConfirmOffer> _openOffers(List<PasskeyConfirmOffer> offers) => [
+    for (final offer in offers)
+      if (!_confirmedPasskeys.contains(offer.credentialId)) offer,
+  ];
+
+  /// Confirms the passkey of [offer] on this device. On success its row
+  /// leaves the result card; returns the error message otherwise.
+  Future<String?> _confirmOffer(PasskeyConfirmOffer offer) async {
+    final flow = _flow;
+    if (flow == null) return null;
+    final error = await flow.confirmPasskey(offer.credentialId);
+    if (error == null && mounted) {
+      setState(() => _confirmedPasskeys.add(offer.credentialId));
+      unawaited(
+        SemanticsService.sendAnnouncement(
+          View.of(context),
+          'The passkey can now connect on this device',
+          Directionality.of(context),
+        ),
+      );
+    }
+    return error;
   }
 
   // ---- Build ----
@@ -1249,6 +1291,24 @@ class _ContextRuleBuilderScreenState
       ];
     }
 
+    // Edit-mode result card. It stays while the rule reloads after a partial
+    // or failed edit and when that reload fails, so its offers stay usable.
+    // The key keeps the card's state, such as a running confirmation, when
+    // its position in the list changes between these states.
+    final editResult = _editResult;
+    final editResultCard = <Widget>[
+      if (_isEditMode && editResult != null) ...[
+        EditSuccessCard(
+          key: const ValueKey<String>('edit-result-card'),
+          result: editResult,
+          onDone: () => Navigator.of(context).maybePop(true),
+          confirmOffers: _openOffers(editResult.confirmOffers),
+          onConfirmOffer: _confirmOffer,
+        ),
+        const SizedBox(height: 16),
+      ],
+    ];
+
     // Edit-mode loading state.
     if (_isLoadingRule) {
       return [
@@ -1257,6 +1317,7 @@ class _ContextRuleBuilderScreenState
           message: 'Define the context type and basic settings for this rule.',
         ),
         const SizedBox(height: 16),
+        ...editResultCard,
         Semantics(
           liveRegion: true,
           child: LoadingLabel(
@@ -1275,6 +1336,7 @@ class _ContextRuleBuilderScreenState
     // Edit-mode load failure.
     if (_loadError != null) {
       return [
+        ...editResultCard,
         ErrorCard(
           message: _loadError!,
           actionLabel: 'Retry',
@@ -1285,7 +1347,6 @@ class _ContextRuleBuilderScreenState
 
     // Edit-mode full-success card — replaces the entire form so the user
     // can confirm completion and navigate back.
-    final editResult = _editResult;
     final isEditFullSuccess =
         _isEditMode &&
         editResult != null &&
@@ -1304,17 +1365,12 @@ class _ContextRuleBuilderScreenState
           hash: _resultHash!,
           colorScheme: colorScheme,
           textTheme: textTheme,
+          confirmOffers: _openOffers(_createConfirmOffers),
+          onConfirmOffer: _confirmOffer,
         ),
         const SizedBox(height: 16),
       ],
-      // Edit-mode result card.
-      if (_isEditMode && editResult != null) ...[
-        EditSuccessCard(
-          result: editResult,
-          onDone: () => Navigator.of(context).maybePop(true),
-        ),
-        const SizedBox(height: 16),
-      ],
+      ...editResultCard,
       if (_resultError != null) ...[
         ErrorCard(message: _resultError!),
         const SizedBox(height: 16),

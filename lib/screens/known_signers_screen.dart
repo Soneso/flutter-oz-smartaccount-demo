@@ -3,7 +3,9 @@
 /// Displays every unique signer registered across all context rules on the
 /// connected smart account, grouped by signer identity. Each row shows the
 /// signer's type badge, an identifier (truncated address or credential ID),
-/// and the rules in which the signer participates.
+/// and the rules in which the signer participates. A passkey signer this
+/// device can confirm for the connected wallet gets a "Confirm on this
+/// device" button.
 ///
 /// Screens-never-call-SDK rule:
 /// This screen interacts only with [AccountSignersFlow] and the Riverpod
@@ -119,6 +121,17 @@ class _KnownSignersScreenState extends ConsumerState<KnownSignersScreen> {
     }
   }
 
+  /// Confirms the passkey [credentialId] on this device, then reloads the
+  /// list so its button disappears once the passkey is confirmed. The flow
+  /// writes the result and errors to the activity log.
+  Future<void> _confirmPasskey(String credentialId) async {
+    final flow = _resolveFlow();
+    if (flow == null) return;
+    await flow.confirmPasskey(credentialId);
+    if (!mounted) return;
+    await _loadSigners();
+  }
+
   // -------------------------------------------------------------------------
   // Build
   // -------------------------------------------------------------------------
@@ -172,7 +185,11 @@ class _KnownSignersScreenState extends ConsumerState<KnownSignersScreen> {
                 ),
                 const SizedBox(height: 12),
               ] else if (_entries.isNotEmpty) ...[
-                _SignersListCard(entries: _entries),
+                _SignersListCard(
+                  entries: _entries,
+                  isLoading: _isLoading,
+                  onConfirm: _confirmPasskey,
+                ),
                 const SizedBox(height: 12),
               ],
             ],
@@ -258,9 +275,15 @@ class _LoadingCard extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class _SignersListCard extends StatelessWidget {
-  const _SignersListCard({required this.entries});
+  const _SignersListCard({
+    required this.entries,
+    required this.isLoading,
+    required this.onConfirm,
+  });
 
   final List<SignerEntry> entries;
+  final bool isLoading;
+  final Future<void> Function(String credentialId) onConfirm;
 
   @override
   Widget build(BuildContext context) {
@@ -295,11 +318,30 @@ class _SignersListCard extends StatelessWidget {
             const SizedBox(height: 8),
             ...List.generate(entries.length, (index) {
               final entry = entries[index];
+              final credentialId = entry.confirmCredentialId;
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (index > 0) const Divider(height: 16),
                   _SignerRow(entry: entry),
+                  // Outside [_SignerRow], whose semantics node excludes its
+                  // children, so the button stays reachable by screen readers.
+                  // The container names the passkey the button confirms.
+                  if (credentialId != null) ...[
+                    const SizedBox(height: 8),
+                    Semantics(
+                      container: true,
+                      label: 'Passkey ${redactId(credentialId)}',
+                      child: LoadingButton(
+                        label: 'Confirm on this device',
+                        loadingLabel: 'Waiting for the passkey...',
+                        style: LoadingButtonStyle.outlined,
+                        enabled: !isLoading,
+                        disabledHint: 'Loading signers. Please wait.',
+                        action: () => onConfirm(credentialId),
+                      ),
+                    ),
+                  ],
                 ],
               );
             }),

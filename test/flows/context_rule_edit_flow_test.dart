@@ -17,6 +17,8 @@
 /// 7. totalOperations: threshold-only policy modification counts as 1, all
 ///    other policy modifications count as 2.
 /// 8. ContextRuleEditDiff.isEmpty matches "no changes at all".
+/// 9. Passkey follow-ups: offers for registered passkeys an edit added,
+///    record cleanup and offers for removed passkeys, on every return path.
 library;
 
 import 'dart:convert';
@@ -25,9 +27,12 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/config/demo_config.dart' show PolicyInfo;
 import 'package:smart_account_demo/flows/context_rule_flow.dart';
+import 'package:smart_account_demo/flows/main_screen_flow.dart';
+import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import 'context_rule_test_support.dart';
+import 'passkey_test_support.dart';
 
 void main() {
   group('ContextRuleFlow.loadParsedContextRule', () {
@@ -863,6 +868,466 @@ void main() {
 
       expect(result.success, isTrue);
       expect(mgr.editCallCounts['addEd25519'], 1);
+    });
+  });
+
+  group('submitContextRuleEdits: passkey follow-ups', () {
+    const editedRuleId = 1;
+    final connected = testPasskey(seed: 0x10);
+    final registered = testPasskey(seed: 0x40);
+    final secondRegistered = testPasskey(seed: 0x50);
+    final removed = testPasskey(seed: 0x60);
+
+    OZParsedContextRule rule(
+      int id,
+      List<OZSmartAccountSigner> signers, {
+      int? validUntil,
+    }) => OZParsedContextRule(
+      id: id,
+      contextType: const OZContextRuleTypeDefault(),
+      name: 'rule-$id',
+      signers: signers,
+      signerIds: List<int>.generate(signers.length, (i) => i + 1),
+      policies: const <String>[],
+      policyIds: const <int>[],
+      validUntil: validUntil,
+    );
+
+    // The rules after the edit: rule 0 holds the removed passkey twice, the
+    // edited rule still lists it so the test shows it never counts, rule 2
+    // has expired at ledger 999, and rules 3 and 4 hold it unexpired once.
+    List<OZParsedContextRule> rulesHoldingRemoved() => [
+      rule(0, [connected, removed, removed]),
+      rule(editedRuleId, [removed]),
+      rule(2, [removed], validUntil: 999),
+      rule(4, [removed]),
+      rule(3, [removed, OZDelegatedSigner(fixtureDelegatedAddress1)]),
+    ];
+
+    EditSignerEntry addedEntry(OZExternalSigner passkey, {bool registered = true}) =>
+        EditSignerEntry(
+          signer: passkey,
+          onChainId: null,
+          isOriginal: false,
+          registeredInForm: registered,
+        );
+
+    EditSignerEntry removedEntry(OZSmartAccountSigner signer) =>
+        EditSignerEntry(signer: signer, onChainId: 7, isOriginal: true);
+
+    ContextRuleEditDiff diffOf({
+      List<EditSignerEntry> added = const <EditSignerEntry>[],
+      List<EditSignerEntry> removedSigners = const <EditSignerEntry>[],
+      bool expiryChanged = false,
+    }) => ContextRuleEditDiff(
+      ruleId: editedRuleId,
+      nameChanged: false,
+      newName: null,
+      newSigners: added,
+      removedSigners: removedSigners,
+      newPolicies: const <EditPolicyEntry>[],
+      removedPolicies: const <EditPolicyEntry>[],
+      modifiedPolicies: const <EditPolicyEntry>[],
+      expiryChanged: expiryChanged,
+      newExpiry: expiryChanged ? 5000 : null,
+    );
+
+    ({ContextRuleFlowTestDeps deps, FakePasskeyRecords records}) setUp(
+      MockContextRuleFlowManager mgr,
+    ) {
+      final records = FakePasskeyRecords();
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        manager: mgr,
+        environment: MockBuilderEnvironment(currentLedger: 1000),
+        passkeyRecords: records,
+        credentialId: passkeyId(connected),
+      );
+      return (deps: deps, records: records);
+    }
+
+    Future<ContextRuleEditResult> submit(
+      ContextRuleFlowTestDeps deps,
+      ContextRuleEditDiff diff,
+    ) async {
+      final initial = await deps.flow.loadAvailableSigners();
+      return deps.flow.submitContextRuleEdits(
+        diff: diff,
+        selectedSigners: const <OZSelectedSigner>[],
+        selectedFor: initial.requirement,
+        onProgress: (_) {},
+      );
+    }
+
+    List<(String, int?)> offersOf(ContextRuleEditResult result) => [
+      for (final o in result.confirmOffers) (o.credentialId, o.stillSignerOf),
+    ];
+
+    test('offers only the registered passkeys an edit added', () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['addPasskey'] = successResult();
+      final s = setUp(mgr);
+
+      final result = await submit(
+        s.deps,
+        diffOf(
+          added: [
+            addedEntry(registered),
+            addedEntry(secondRegistered, registered: false),
+          ],
+        ),
+      );
+
+      expect(result.success, isTrue);
+      expect(result.partialDueToAuthGuard, isFalse);
+      expect(offersOf(result), [(passkeyId(registered), null)]);
+      expect(s.records.deleteCalls, isEmpty);
+    });
+
+    test('offers the added passkeys when the auth guard skips the expiry',
+        () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['addPasskey'] = successResult();
+      final s = setUp(mgr);
+
+      final result = await submit(
+        s.deps,
+        diffOf(added: [addedEntry(registered)], expiryChanged: true),
+      );
+
+      expect(result.partialDueToAuthGuard, isTrue);
+      expect(mgr.editCallCounts['updateValidUntil'], isNull);
+      expect(offersOf(result), [(passkeyId(registered), null)]);
+    });
+
+    test('offers the passkeys added before a later addition failed', () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['addPasskey'] = successResult();
+      mgr.onEditOp = (op) {
+        if (mgr.editCallCounts['addPasskey'] == 2) {
+          mgr.editErrors['addPasskey'] = Exception('boom');
+        }
+      };
+      final s = setUp(mgr);
+
+      final result = await submit(
+        s.deps,
+        diffOf(
+          added: [addedEntry(registered), addedEntry(secondRegistered)],
+        ),
+      );
+
+      expect(result.success, isFalse);
+      expect(result.failedStep, 'Adding signer 2 of 2');
+      expect(offersOf(result), [(passkeyId(registered), null)]);
+    });
+
+    test('deletes the record of a removed passkey and offers the lowest '
+        'unexpired other rule that holds it', () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['removeSigner'] = successResult()
+        ..rules = rulesHoldingRemoved();
+      final s = setUp(mgr);
+      s.records.records[passkeyId(removed)] =
+          approvedRecord(removed, fixtureContractId);
+
+      final result = await submit(
+        s.deps,
+        diffOf(removedSigners: [removedEntry(removed)]),
+      );
+
+      expect(result.success, isTrue);
+      expect(s.records.deleteCalls, [passkeyId(removed)]);
+      expect(s.records.records, isEmpty);
+      expect(offersOf(result), [(passkeyId(removed), 3)]);
+      expect(s.records.confirmCalls, isEmpty);
+    });
+
+    test('keeps a record whose deletion throws and logs the SDK message as '
+        'info', () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['removeSigner'] = successResult()
+        ..rules = rulesHoldingRemoved();
+      final s = setUp(mgr);
+      s.records.records[passkeyId(removed)] =
+          approvedRecord(removed, fixtureContractId, contextRuleId: 3);
+      s.records.deleteErrors[passkeyId(removed)] =
+          SmartAccountCredentialException.invalid(
+            'Cannot delete a deployed credential. The wallet exists on-chain.',
+          );
+
+      final result = await submit(
+        s.deps,
+        diffOf(removedSigners: [removedEntry(removed)]),
+      );
+
+      expect(result.success, isTrue);
+      expect(result.error, isNull);
+      expect(s.records.records.keys, [passkeyId(removed)]);
+      expect(result.confirmOffers, isEmpty);
+      final kept = s.deps.logEntries.where(
+        (e) => e.message.contains('Cannot delete a deployed credential.'),
+      );
+      expect(kept.map((e) => e.level), [LogLevel.info]);
+      expect(
+        s.deps.logEntries.where((e) => e.level == LogLevel.error),
+        isEmpty,
+      );
+    });
+
+    test('the sync failure of a cleanup check is logged as info with the SDK '
+        'message', () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['removeSigner'] = successResult()
+        ..rules = rulesHoldingRemoved();
+      final s = setUp(mgr);
+      s.records
+        ..emitEvent = (event) {
+          final (level, message) = MainScreenFlow.describeKitEvent(
+            event,
+            recordCleanupCredentialIds:
+                s.deps.demoState.recordCleanupCredentialIds,
+          );
+          s.deps.activityLog.addEntry(message, level: level);
+        }
+        ..records[passkeyId(removed)] =
+            approvedRecord(removed, fixtureContractId)
+        ..deleteErrors[passkeyId(removed)] =
+            const SmartAccountTransactionSimulationFailed('RPC unreachable');
+
+      final result = await submit(
+        s.deps,
+        diffOf(removedSigners: [removedEntry(removed)]),
+      );
+
+      expect(result.success, isTrue);
+      final check = s.deps.logEntries.where(
+        (e) =>
+            e.message.startsWith('Credential check for') &&
+            e.message.endsWith('failed: RPC unreachable'),
+      );
+      expect(check.map((e) => e.level), [LogLevel.info]);
+      expect(
+        s.deps.logEntries.where((e) => e.level == LogLevel.error),
+        isEmpty,
+      );
+      expect(s.deps.demoState.recordCleanupCredentialIds, isEmpty);
+    });
+
+    test('leaves removed signers without a record for the connected wallet '
+        'alone', () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['removeSigner'] = successResult()
+        ..rules = rulesHoldingRemoved();
+      final s = setUp(mgr);
+      s.records.records[passkeyId(secondRegistered)] = approvedRecord(
+        secondRegistered,
+        FakePasskeyRecords.walletCreatedBy(connected),
+      );
+
+      final result = await submit(
+        s.deps,
+        diffOf(
+          removedSigners: [
+            removedEntry(removed),
+            removedEntry(secondRegistered),
+            removedEntry(OZDelegatedSigner(fixtureDelegatedAddress2)),
+          ],
+        ),
+      );
+
+      expect(result.success, isTrue);
+      expect(s.records.deleteCalls, isEmpty);
+      expect(result.confirmOffers, isEmpty);
+    });
+
+    test('offers nothing and logs one info line when no other unexpired rule '
+        'holds the removed passkey', () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['removeSigner'] = successResult()
+        ..rules = [
+          rule(0, [connected]),
+          rule(editedRuleId, [removed]),
+          rule(2, [removed], validUntil: 999),
+        ];
+      final s = setUp(mgr);
+      s.records.records[passkeyId(removed)] =
+          approvedRecord(removed, fixtureContractId);
+
+      final result = await submit(
+        s.deps,
+        diffOf(removedSigners: [removedEntry(removed)]),
+      );
+
+      expect(s.records.deleteCalls, [passkeyId(removed)]);
+      expect(result.confirmOffers, isEmpty);
+      expect(
+        s.deps.logEntries.where(
+          (e) =>
+              e.level == LogLevel.info &&
+              e.message.contains('is not held by another unexpired'),
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('offers nothing and logs one info line when the reload fails',
+        () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['removeSigner'] = successResult()
+        ..rules = rulesHoldingRemoved();
+      mgr.onEditOp = (_) => mgr.listError = Exception('rpc down');
+      final s = setUp(mgr);
+      s.records.records[passkeyId(removed)] =
+          approvedRecord(removed, fixtureContractId);
+
+      final result = await submit(
+        s.deps,
+        diffOf(removedSigners: [removedEntry(removed)]),
+      );
+
+      expect(result.success, isTrue);
+      expect(s.records.deleteCalls, [passkeyId(removed)]);
+      expect(result.confirmOffers, isEmpty);
+      expect(
+        s.deps.logEntries.where(
+          (e) =>
+              e.level == LogLevel.info &&
+              e.message.contains('Could not reload the context rules'),
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('cleans up and offers the removed passkey when a later step fails',
+        () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['removeSigner'] = successResult()
+        ..editErrors['addPasskey'] = Exception('boom')
+        ..rules = rulesHoldingRemoved();
+      final s = setUp(mgr);
+      s.records.records[passkeyId(removed)] =
+          approvedRecord(removed, fixtureContractId);
+
+      final result = await submit(
+        s.deps,
+        diffOf(
+          removedSigners: [removedEntry(removed)],
+          added: [addedEntry(registered)],
+        ),
+      );
+
+      expect(result.success, isFalse);
+      expect(result.failedStep, 'Adding signer 1 of 1');
+      expect(s.records.deleteCalls, [passkeyId(removed)]);
+      expect(offersOf(result), [(passkeyId(removed), 3)]);
+    });
+
+    test('a failing signer picker ends the edit with the follow-ups of the '
+        'applied removal', () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['removeSigner'] = successResult(hash: 'h-rm')
+        ..editResults['addPasskey'] = successResult()
+        // A single Default rule: the edit needs its signers.
+        ..rules = [
+          rule(0, [connected]),
+        ];
+      // After the removal several rules apply, so that requirement changes.
+      mgr.onEditOp = (op) {
+        if (op == 'removeSigner') mgr.rules = rulesHoldingRemoved();
+      };
+      final s = setUp(mgr);
+      s.records.records[passkeyId(removed)] =
+          approvedRecord(removed, fixtureContractId);
+      final initial = await s.deps.flow.loadAvailableSigners();
+      var reselectCalls = 0;
+
+      final result = await s.deps.flow.submitContextRuleEdits(
+        diff: diffOf(
+          removedSigners: [removedEntry(removed)],
+          added: [addedEntry(registered)],
+        ),
+        selectedSigners: const <OZSelectedSigner>[],
+        selectedFor: initial.requirement,
+        reselect: (_) async {
+          reselectCalls++;
+          throw StateError('Keypair registration failed');
+        },
+        onProgress: (_) {},
+      );
+
+      expect(reselectCalls, 1);
+      expect(mgr.editCallCounts['addPasskey'], isNull);
+      expect(result.success, isFalse);
+      expect(result.failedStep, 'Adding signer 1 of 1');
+      expect(result.completedOperations, 1);
+      expect(result.transactionHashes, ['h-rm']);
+      expect(s.records.deleteCalls, [passkeyId(removed)]);
+      expect(offersOf(result), [(passkeyId(removed), 3)]);
+    });
+
+    test('a cancellation during the record cleanup escapes and stops it',
+        () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['removeSigner'] = successResult()
+        ..rules = rulesHoldingRemoved();
+      final s = setUp(mgr);
+      s.records.records[passkeyId(removed)] =
+          approvedRecord(removed, fixtureContractId);
+      s.records.records[passkeyId(secondRegistered)] =
+          approvedRecord(secondRegistered, fixtureContractId);
+      s.records.deleteErrors[passkeyId(removed)] = const WebAuthnCancelled();
+
+      await expectLater(
+        submit(
+          s.deps,
+          diffOf(
+            removedSigners: [
+              removedEntry(removed),
+              removedEntry(secondRegistered),
+            ],
+          ),
+        ),
+        throwsA(isA<WebAuthnCancelled>()),
+      );
+      expect(s.records.deleteCalls, [passkeyId(removed)]);
+      expect(s.records.getCalls, [passkeyId(removed)]);
+    });
+
+    test('a cancellation during the re-offer escapes', () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['removeSigner'] = successResult()
+        ..rules = rulesHoldingRemoved();
+      mgr.onEditOp = (_) => mgr.listError = const WebAuthnCancelled();
+      final s = setUp(mgr);
+      s.records.records[passkeyId(removed)] =
+          approvedRecord(removed, fixtureContractId);
+
+      await expectLater(
+        submit(s.deps, diffOf(removedSigners: [removedEntry(removed)])),
+        throwsA(isA<WebAuthnCancelled>()),
+      );
+      expect(s.records.deleteCalls, [passkeyId(removed)]);
+    });
+
+    test('offers nothing for a deleted record of the connected passkey',
+        () async {
+      final mgr = MockContextRuleFlowManager()
+        ..editResults['removeSigner'] = successResult()
+        ..rules = [
+          rule(0, [OZDelegatedSigner(fixtureDelegatedAddress1)]),
+          rule(3, [connected]),
+        ];
+      final s = setUp(mgr);
+      s.records.records[passkeyId(connected)] =
+          approvedRecord(connected, fixtureContractId);
+
+      final result = await submit(
+        s.deps,
+        diffOf(removedSigners: [removedEntry(connected)]),
+      );
+
+      expect(s.records.deleteCalls, [passkeyId(connected)]);
+      expect(result.confirmOffers, isEmpty);
     });
   });
 }

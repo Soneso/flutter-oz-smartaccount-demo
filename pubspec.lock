@@ -866,7 +866,7 @@ packages:
     description:
       path: "."
       ref: oz-hardening
-      resolved-ref: b46804118bdfd439ad56aa8ac774b160c07037c2
+      resolved-ref: "0da8cf7e8d8cc3554e0a74f452cb2391edd633da"
       url: "https://github.com/Soneso/stellar_flutter_sdk.git"
     source: git
     version: "3.14.0"

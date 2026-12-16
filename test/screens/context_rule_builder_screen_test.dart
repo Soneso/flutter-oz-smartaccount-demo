@@ -1,7 +1,8 @@
 /// Widget tests for [ContextRuleBuilderScreen].
 ///
 /// Covers: not-connected guard, canonical strings, primary CTA gating,
-/// successful submission with hash, error display.
+/// successful submission with hash, error display, passkey confirmation
+/// offers on the edit result card.
 library;
 
 import 'dart:async' show Completer;
@@ -23,6 +24,7 @@ import 'package:smart_account_demo/widgets/signer_picker_sheet.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import '../flows/context_rule_test_support.dart';
+import '../flows/passkey_test_support.dart';
 
 Widget _wrap(
   ContextRuleFlow? flow, {
@@ -938,6 +940,348 @@ void main() {
         expect(find.text('Current on-chain value: 2'), findsOneWidget);
       },
     );
+  });
+
+  group('ContextRuleBuilderScreen: passkey confirmation offers', () {
+    testWidgets('a created rule offers the passkey the form registered and '
+        'drops it once confirmed', (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final registered = testPasskey(seed: 0x40);
+      final records = FakePasskeyRecords();
+      final mgr = MockContextRuleFlowManager()
+        ..rules = const []
+        ..addResult = successResult(hash: 'abc123');
+      final env = MockBuilderEnvironment(
+        webauthnProvider: MockWebAuthnProvider(
+          registerResult: WebAuthnRegistrationResult(
+            credentialId:
+                OZSmartAccountBuilders.getCredentialIdFromSigner(registered)!,
+            publicKey:
+                OZSmartAccountBuilders.getPublicKeyFromSigner(registered)!,
+            attestationObject: Uint8List(0),
+          ),
+        ),
+      );
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        manager: mgr,
+        environment: env,
+        passkeyRecords: records,
+      );
+      await tester.pumpWidget(_wrap(deps.flow));
+      await tester.pump();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Rule Name'),
+        'Recovery',
+      );
+      await tester.tap(find.text('Delegated (G-address)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Passkey (WebAuthn)').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Passkey Name'),
+        'Recovery Key',
+      );
+      await tester.pump();
+      await tester.ensureVisible(find.text('Register New'));
+      await tester.tap(find.text('Register New'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Create Context Rule'));
+      await tester.tap(find.text('Create Context Rule'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Transaction Successful'), findsOneWidget);
+      expect(find.text('This asks for the new passkey once.'), findsOneWidget);
+      expect(records.confirmCalls, isEmpty);
+
+      await tester.tap(find.text('Let this passkey connect on this device'));
+      await tester.pumpAndSettle();
+
+      expect(records.confirmCalls, [passkeyId(registered)]);
+      expect(find.text('Let this passkey connect on this device'), findsNothing);
+      expect(find.text('Transaction Successful'), findsOneWidget);
+    });
+
+    const offerButton = 'Let this passkey connect on this device';
+    const registeredSentence = 'This asks for the new passkey once.';
+    const removedSentence =
+        'This passkey is still a signer of rule #3. Let it connect on this '
+        'device.';
+    final removed = testPasskey(seed: 0x60);
+    final registered = testPasskey(seed: 0x40);
+
+    // Every rule after the removal carries a policy, so the signers the
+    // remaining step needs stay unchanged and no picker opens.
+    OZParsedContextRule after(int id, List<OZSmartAccountSigner> signers) =>
+        OZParsedContextRule(
+          id: id,
+          contextType: const OZContextRuleTypeDefault(),
+          name: 'rule-$id',
+          signers: signers,
+          signerIds: List<int>.generate(signers.length, (i) => i + 1),
+          policies: const [fixtureContractId],
+          policyIds: const [9],
+        );
+
+    /// Opens rule 1 for editing; [ruleOneAfterRemoval] is its signer list
+    /// after the removal step.
+    Future<({MockContextRuleFlowManager mgr, FakePasskeyRecords records})>
+    openEdit(
+      WidgetTester tester, {
+      List<OZSmartAccountSigner>? ruleOneAfterRemoval,
+    }) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      final records = FakePasskeyRecords();
+      records.records[passkeyId(removed)] =
+          approvedRecord(removed, fixtureContractId);
+      final mgr = MockContextRuleFlowManager()
+        ..rules = [
+          OZParsedContextRule(
+            id: 1,
+            contextType: const OZContextRuleTypeDefault(),
+            name: 'edited',
+            signers: [removed, OZDelegatedSigner(fixtureDelegatedAddress1)],
+            signerIds: const [5, 6],
+            policies: const <String>[],
+            policyIds: const [],
+          ),
+        ]
+        ..editResults['removeSigner'] = successResult()
+        ..editResults['addPasskey'] = successResult()
+        ..editErrors['addDelegated'] = Exception('boom');
+      mgr.onEditOp = (op) {
+        if (op == 'removeSigner') {
+          mgr.rules = [
+            after(
+              1,
+              ruleOneAfterRemoval ??
+                  [OZDelegatedSigner(fixtureDelegatedAddress1)],
+            ),
+            after(3, [removed]),
+          ];
+        }
+      };
+      final env = MockBuilderEnvironment(
+        webauthnProvider: MockWebAuthnProvider(
+          registerResult: WebAuthnRegistrationResult(
+            credentialId:
+                OZSmartAccountBuilders.getCredentialIdFromSigner(registered)!,
+            publicKey:
+                OZSmartAccountBuilders.getPublicKeyFromSigner(registered)!,
+            attestationObject: Uint8List(0),
+          ),
+        ),
+      );
+      final deps = ContextRuleFixtures.makeFlowWithDeps(
+        manager: mgr,
+        environment: env,
+        passkeyRecords: records,
+      );
+      await tester.pumpWidget(_wrap(deps.flow, editRuleId: 1));
+      await tester.pumpAndSettle();
+      return (mgr: mgr, records: records);
+    }
+
+    /// Removes the first signer, optionally registers a passkey, adds a
+    /// Stellar account signer whose addition fails, and applies the edit.
+    Future<void> submitFailingEdit(
+      WidgetTester tester,
+      MockContextRuleFlowManager mgr, {
+      bool registerPasskey = true,
+    }) async {
+      await tester.tap(find.byTooltip('Remove signer').first);
+      await tester.pumpAndSettle();
+      if (registerPasskey) {
+        await tester.tap(find.text('Delegated (G-address)'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Passkey (WebAuthn)').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Passkey Name'),
+          'Recovery Key',
+        );
+        await tester.pump();
+        await tester.ensureVisible(find.text('Register New'));
+        await tester.tap(find.text('Register New'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Passkey (WebAuthn)'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Delegated (G-address)').last);
+        await tester.pumpAndSettle();
+      }
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Stellar Address (G-address)'),
+        fixtureDelegatedAddress2,
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Add Delegated Signer'));
+      await tester.tap(find.text('Add Delegated Signer'));
+      await tester.pumpAndSettle();
+      // No signer is on chain at submission, so the edit goes out directly.
+      mgr.rules = [];
+      await tester.ensureVisible(find.text('Apply Changes'));
+      await tester.tap(find.text('Apply Changes'));
+    }
+
+    Future<void> tapOffer(WidgetTester tester, Finder button) async {
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pump();
+      await tester.pump();
+    }
+
+    testWidgets('the offers of a registered and a removed passkey survive the '
+        'reload after a failed edit and leave once confirmed', (tester) async {
+      final edit = await openEdit(tester);
+      await submitFailingEdit(tester, edit.mgr);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Update Failed'), findsOneWidget);
+      expect(find.text('Failed at: Adding signer 2 of 2'), findsOneWidget);
+      expect(edit.records.deleteCalls, [passkeyId(removed)]);
+      // The failed edit reloaded the rule, which now shows the policy of its
+      // on-chain state; the offers are still on the card.
+      expect(find.text('Unknown Policy'), findsWidgets);
+      expect(find.text(registeredSentence), findsOneWidget);
+      expect(find.text(removedSentence), findsOneWidget);
+
+      await tapOffer(tester, find.text(offerButton).last);
+
+      expect(edit.records.confirmCalls, [passkeyId(removed)]);
+      expect(find.text(offerButton), findsOneWidget);
+      expect(find.text(registeredSentence), findsOneWidget);
+      expect(find.text('Update Failed'), findsOneWidget);
+    });
+
+    /// Submits the failing edit and holds the screen's reload of the rule on
+    /// [reload] until the test completes it.
+    Future<void> submitEditWithHeldReload(
+      WidgetTester tester,
+      MockContextRuleFlowManager mgr,
+      Completer<void> reload,
+    ) async {
+      var listsAfterFailure = 0;
+      final removalRules = mgr.onEditOp;
+      mgr.onEditOp = (op) {
+        removalRules?.call(op);
+        if (op == 'addDelegated') {
+          // The first list call after the failed step is the re-offer, the
+          // second the screen's reload of the rule.
+          mgr.onList = () {
+            listsAfterFailure++;
+            if (listsAfterFailure == 2) mgr.listGate = reload;
+          };
+        }
+      };
+      await submitFailingEdit(tester, mgr);
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(listsAfterFailure, 2);
+    }
+
+    testWidgets('a confirmation that fails after the reload failed shows its '
+        'outcome', (tester) async {
+      final edit = await openEdit(tester);
+      final reload = Completer<void>();
+      await submitEditWithHeldReload(tester, edit.mgr, reload);
+      final confirmation = Completer<void>();
+      edit.records
+        ..confirmGate = confirmation
+        ..confirmError = const SmartAccountSignerNotFound(
+          'No unexpired rule holds the passkey.',
+        );
+      await tapOffer(tester, find.text(offerButton).last);
+      expect(edit.records.confirmCalls, [passkeyId(removed)]);
+
+      edit.mgr.listError = Exception('rpc down');
+      reload.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Retry'), findsOneWidget);
+
+      confirmation.complete();
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.text(
+          'Passkey confirmation failed: No unexpired rule holds the passkey.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(removedSentence), findsOneWidget);
+    });
+
+    testWidgets('the offers stay usable while the reload is pending and after '
+        'it fails', (tester) async {
+      final edit = await openEdit(tester);
+      final reload = Completer<void>();
+      await submitEditWithHeldReload(tester, edit.mgr, reload);
+
+      expect(find.text('Loading rule...'), findsOneWidget);
+      expect(find.text('Update Failed'), findsOneWidget);
+      expect(find.text(registeredSentence), findsOneWidget);
+      expect(find.text(removedSentence), findsOneWidget);
+
+      await tapOffer(tester, find.text(offerButton).last);
+      expect(edit.records.confirmCalls, [passkeyId(removed)]);
+      expect(find.text(removedSentence), findsNothing);
+
+      edit.mgr.listError = Exception('rpc down');
+      reload.complete();
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.textContaining('Failed to load rule #1'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+      expect(find.text('Update Failed'), findsOneWidget);
+      expect(find.text(registeredSentence), findsOneWidget);
+
+      await tapOffer(tester, find.text(offerButton));
+      expect(
+        edit.records.confirmCalls,
+        [passkeyId(removed), passkeyId(registered)],
+      );
+      expect(find.text(offerButton), findsNothing);
+    });
+
+    testWidgets('a passkey confirmed for an earlier result is offered again '
+        'when a later edit deletes its record', (tester) async {
+      // Rule 1 holds the passkey again after the removal, so a second edit
+      // can remove it again.
+      final edit = await openEdit(
+        tester,
+        ruleOneAfterRemoval: [
+          removed,
+          OZDelegatedSigner(fixtureDelegatedAddress1),
+        ],
+      );
+      await submitFailingEdit(tester, edit.mgr, registerPasskey: false);
+      await tester.pumpAndSettle();
+      await tapOffer(tester, find.text(offerButton));
+      expect(find.text(removedSentence), findsNothing);
+
+      await submitFailingEdit(tester, edit.mgr, registerPasskey: false);
+      await tester.pumpAndSettle();
+
+      expect(
+        edit.records.deleteCalls,
+        [passkeyId(removed), passkeyId(removed)],
+      );
+      expect(find.text(removedSentence), findsOneWidget);
+    });
   });
 
   group('ContextRuleBuilderScreen: signers load at submission', () {

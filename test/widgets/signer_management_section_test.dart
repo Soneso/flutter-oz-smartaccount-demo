@@ -298,6 +298,53 @@ void main() {
         findsOneWidget,
       );
     });
+
+    testWidgets('tags a registered passkey and leaves a reused one untagged',
+        (tester) async {
+      final reused = ContextRuleFixtures.makeWebAuthnPublicKey(seed: 0x20);
+      final reusedSigner = OZExternalSigner.webAuthn(
+        verifierAddress: MockBuilderEnvironment().webauthnVerifierAddress,
+        publicKey: reused,
+        credentialId: ContextRuleFixtures.makeCredentialIdBytes(seed: 0x20),
+      );
+      final registeredSigner = OZExternalSigner.webAuthn(
+        verifierAddress: MockBuilderEnvironment().webauthnVerifierAddress,
+        publicKey: ContextRuleFixtures.makeWebAuthnPublicKey(seed: 0x40),
+        credentialId: ContextRuleFixtures.makeCredentialIdBytes(seed: 0x40),
+      );
+      final added = <StagedSigner>[];
+      await _pump(
+        tester,
+        signers: const <StagedSigner>[],
+        onAddSigner: (s) {
+          added.add(s);
+          return null;
+        },
+        loadPasskeySigners: () async => [reusedSigner],
+        registerPasskeySigner: (_) async => registeredSigner,
+      );
+      await tester.tap(find.text('Delegated (G-address)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Passkey (WebAuthn)').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Reuse Signer'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Add: '));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Passkey Name'),
+        'Recovery Key',
+      );
+      await tester.pump();
+      await tester.tap(find.text('Register New'));
+      await tester.pumpAndSettle();
+
+      expect(
+        added.map((s) => (s.signer.uniqueKey, s.registeredInForm)),
+        [(reusedSigner.uniqueKey, false), (registeredSigner.uniqueKey, true)],
+      );
+    });
   });
 
   // ---------------------------------------------------------------------------

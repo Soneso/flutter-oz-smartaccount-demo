@@ -143,6 +143,13 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
   /// The [OZSmartAccountKit] instance, null until [initializeKit] succeeds.
   OZSmartAccountKit? kit;
 
+  // ---- Record cleanup after a signer removal ----
+
+  /// Credential IDs whose record deletion after a signer removal is running.
+  /// The deletion checks the passkey first; a failed check keeps the record
+  /// and is no error of the removal, so its sync failure event is info.
+  final Set<String> recordCleanupCredentialIds = <String>{};
+
   // ---- Bootstrap error (set by MainScreenFlow when kit init fails) ----
 
   /// Actionable error message set when [MainScreenFlow.initializeKit] fails.

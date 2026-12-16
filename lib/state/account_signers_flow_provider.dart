@@ -8,6 +8,7 @@ library;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../flows/account_signers_flow.dart';
+import '../flows/passkey_confirmation.dart';
 import '../flows/transfer_flow.dart' show ContextRuleManagerAdapter;
 import 'activity_log_state.dart';
 import 'demo_state.dart';
@@ -39,5 +40,10 @@ AccountSignersFlow? buildAccountSignersFlow({
     demoState: demoState,
     activityLog: activityLog,
     contextRuleManager: ContextRuleManagerAdapter(kit.contextRuleManager),
+    passkeyConfirmation: PasskeyConfirmation(
+      records: PasskeyRecordsAdapter(kit),
+      demoState: demoState,
+      activityLog: activityLog,
+    ),
   );
 }

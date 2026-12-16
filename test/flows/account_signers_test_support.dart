@@ -8,9 +8,11 @@ library;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/flows/account_signers_flow.dart';
+import 'package:smart_account_demo/flows/passkey_confirmation.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
 
+import 'passkey_test_support.dart';
 import 'transfer_test_support.dart';
 
 // ---------------------------------------------------------------------------
@@ -39,6 +41,7 @@ final class AccountSignersFixtures {
   /// every flow that consumes context rules.
   static AccountSignersFlowTestDeps makeFlowWithDeps({
     MockContextRuleManager? contextRuleManager,
+    FakePasskeyRecords? passkeyRecords,
     String? contractId,
     String? credentialId,
     bool isConnected = true,
@@ -56,11 +59,17 @@ final class AccountSignersFixtures {
     }
 
     final mgr = contextRuleManager ?? MockContextRuleManager();
+    final records = passkeyRecords ?? FakePasskeyRecords();
 
     final flow = AccountSignersFlow(
       demoState: demoState,
       activityLog: activityLog,
       contextRuleManager: mgr,
+      passkeyConfirmation: PasskeyConfirmation(
+        records: records,
+        demoState: demoState,
+        activityLog: activityLog,
+      ),
     );
 
     return AccountSignersFlowTestDeps(
@@ -68,6 +77,7 @@ final class AccountSignersFixtures {
       demoState: demoState,
       activityLog: activityLog,
       contextRuleManager: mgr,
+      passkeyRecords: records,
       container: container,
     );
   }
@@ -84,6 +94,7 @@ final class AccountSignersFlowTestDeps {
     required this.demoState,
     required this.activityLog,
     required this.contextRuleManager,
+    required this.passkeyRecords,
     required this.container,
   });
 
@@ -91,6 +102,7 @@ final class AccountSignersFlowTestDeps {
   final DemoStateNotifier demoState;
   final ActivityLogNotifier activityLog;
   final MockContextRuleManager contextRuleManager;
+  final FakePasskeyRecords passkeyRecords;
   final ProviderContainer container;
 
   List<LogEntry> get logEntries => container.read(activityLogProvider);

@@ -6,6 +6,8 @@
 /// - Connected + loaded rules renders the count header and per-rule chips.
 /// - Empty rule list renders the "No signers found" empty card.
 /// - Failure path renders the sanitised error card.
+/// - A passkey this device can confirm gets a reachable "Confirm on this
+///   device" button that confirms and reloads.
 library;
 
 import 'package:flutter/material.dart';
@@ -15,9 +17,11 @@ import 'package:smart_account_demo/flows/account_signers_flow.dart';
 import 'package:smart_account_demo/screens/known_signers_screen.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
+import 'package:smart_account_demo/util/format_utils.dart' show redactId;
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import '../flows/account_signers_test_support.dart';
+import '../flows/passkey_test_support.dart';
 import '../flows/transfer_test_support.dart' show MockNetworkError;
 
 OZParsedContextRule _ruleWithSigners({
@@ -285,6 +289,60 @@ void main() {
     test('only accepts AccountSignersFlow, not OZSmartAccountKit', () {
       const screen = KnownSignersScreen();
       expect(screen.flow, isNull);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Confirm on this device
+  // -------------------------------------------------------------------------
+
+  group('KnownSignersScreen: confirm on this device', () {
+    testWidgets('a confirmable passkey gets a reachable button that confirms '
+        'and reloads', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final added = testPasskey(seed: 0x40);
+      final deps = AccountSignersFixtures.makeFlowWithDeps();
+      deps.contextRuleManager.rules = [
+        _ruleWithSigners(
+          id: 0,
+          name: 'Default',
+          signers: [OZDelegatedSigner(AccountSignersFixtures.delegatedAddress1)],
+        ),
+        _ruleWithSigners(id: 1, name: 'Added', signers: [added]),
+      ];
+
+      await tester.pumpWidget(_wrap(deps.flow));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Confirm on this device'), findsOneWidget);
+      // The container names the passkey; the button inside it is its own
+      // tappable node.
+      expect(
+        find.bySemanticsLabel(
+          'Passkey ${redactId(passkeyId(added))}\nConfirm on this device',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester.getSemantics(find.text('Confirm on this device')),
+        matchesSemantics(
+          label: 'Confirm on this device',
+          isButton: true,
+          hasTapAction: true,
+          hasEnabledState: true,
+          isEnabled: true,
+          isFocusable: true,
+          hasFocusAction: true,
+        ),
+      );
+
+      await tester.tap(find.text('Confirm on this device'));
+      await tester.pumpAndSettle();
+
+      expect(deps.passkeyRecords.confirmCalls, [passkeyId(added)]);
+      expect(deps.contextRuleManager.callCount, 2);
+      expect(find.text('Confirm on this device'), findsNothing);
+      semantics.dispose();
     });
   });
 }
