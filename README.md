@@ -63,7 +63,6 @@ SDK integration starts in `lib/flows/`.
 - Android: API 28+ (`minSdk = 28`) and Google Play services on the device or emulator for passkeys
 - Web: a Flutter-supported browser with WebAuthn
 - Passkey (WebAuthn) features require the Associated Domains / Digital Asset Links configuration in [PASSKEY_SETUP.md](PASSKEY_SETUP.md). The demo is preconfigured for the `soneso.com` relying party.
-- The demo builds against the Flutter Stellar SDK branch `oz-hardening` (a git override in `pubspec.yaml`), not a released version.
 
 ## Building and Running
 
