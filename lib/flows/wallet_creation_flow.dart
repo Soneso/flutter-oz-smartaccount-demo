@@ -159,8 +159,9 @@ final class WalletCreationFlow {
   /// on-chain (the reconciled kit connected a new contract distinct from the
   /// pre-call contract with both IDs non-null) and a later step threw, logs
   /// and returns a [WalletCreationResult] carrying
-  /// [WalletCreationResult.laterStepError], before the success log, balance
-  /// refresh, and minting. Otherwise throws [WalletCreationError].
+  /// [WalletCreationResult.laterStepError], after a balance refresh and
+  /// without the success log and minting. Otherwise throws
+  /// [WalletCreationError] without a balance refresh.
   Future<WalletCreationResult> createWallet({
     required String username,
     required bool autoSubmit,
@@ -295,19 +296,21 @@ final class WalletCreationFlow {
     );
   }
 
-  /// Logs [error] once as a step that failed after the confirmed deployment
-  /// and returns the confirmed-failure result: no transaction hash, XLM
-  /// `'0.0'`, and no DEMO balance.
-  WalletCreationResult _laterStepFailure({
+  /// Logs [error] once as a step that failed after the confirmed deployment,
+  /// refreshes the balances in the state, and returns the confirmed-failure
+  /// result: no transaction hash, XLM `'0.0'`, and no DEMO balance.
+  Future<WalletCreationResult> _laterStepFailure({
     required String contractAddress,
     required String credentialId,
     required Object error,
-  }) {
+  }) async {
+    final message = logDeploymentConfirmedError(error, _activityLog);
+    await _refreshBalancesIfPossible();
     return WalletCreationResult(
       contractAddress: contractAddress,
       credentialId: credentialId,
       xlmBalance: '0.0',
-      laterStepError: logDeploymentConfirmedError(error, _activityLog),
+      laterStepError: message,
     );
   }
 

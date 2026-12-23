@@ -530,7 +530,7 @@ void main() {
 
     test(
       'failed fundResult returns confirmed-failure DeployAndProvisionResult '
-      'with 0.0 XLM, null DEMO, a single log, and no refresh or mint',
+      'with 0.0 XLM, null DEMO, one error log, the balance read, and no mint',
       () async {
         final tokenSvc = MockDemoTokenService()
           ..result = WalletCreationFixtures.tokenResult();
@@ -575,7 +575,8 @@ void main() {
           deps.state.contractId,
           WalletConnectionFixtures.defaultContractId,
         );
-        expect(fetchCalls, 0);
+        expect(fetchCalls, 1);
+        expect(deps.state.xlmBalance, '10');
         expect(tokenSvc.callCount, 0);
         expect(
           deps.logEntries.any((e) => e.level == LogLevel.success),
@@ -588,6 +589,42 @@ void main() {
         expect(errorLogs.single.message, equals(result.error));
       },
     );
+
+    test('failed balance read after a failed fundResult is logged and leaves '
+        'the funding failure', () async {
+      final deps = WalletConnectionFixtures.makeFlow(
+        fetchBalance:
+            ({
+              required String contract,
+              required String account,
+              required String rpcUrl,
+            }) async => throw MockNetworkError(),
+      );
+      deps.walletOps.deployResult =
+          WalletConnectionFixtures.deployPendingResult(
+            fundResult: const OZFundWalletResult(success: false),
+          );
+
+      final result = await deps.flow.retryPendingDeploy(
+        credentialId: WalletConnectionFixtures.defaultCredentialId,
+      );
+
+      expect(result.deploymentConfirmed, isTrue);
+      expect(
+        result.error,
+        'Deployment confirmed. A later step failed: Wallet funding failed.',
+      );
+      expect(deps.state.xlmBalance, isNull);
+      expect(
+        deps.logEntries
+            .where((e) => e.level == LogLevel.error)
+            .map((e) => e.message),
+        unorderedEquals([
+          result.error,
+          startsWith('Failed to refresh balance: '),
+        ]),
+      );
+    });
 
     test('failed fundResult without an error object reports '
         '"Wallet funding failed."', () async {

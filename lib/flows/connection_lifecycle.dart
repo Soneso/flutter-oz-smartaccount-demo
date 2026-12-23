@@ -179,8 +179,9 @@ Object? failedFundingError(OZFundWalletResult? fundResult) {
 /// connection snapshot: confirmation requires a non-null contract that differs
 /// from the pre-call contract AND a connected credential matching
 /// [credentialId]. A returned deployment whose `fundResult` reports a failure
-/// is a confirmed deployment with a later failure; balance refresh and DEMO
-/// provisioning are skipped.
+/// is a confirmed deployment with a later failure. After every confirmed
+/// deployment with a later failure, balances are refreshed and DEMO
+/// provisioning is skipped; an unconfirmed failure refreshes nothing.
 Future<DeployAndProvisionResult> deployPendingWalletAndProvision({
   required String credentialId,
   required DemoStateNotifier demoState,
@@ -217,7 +218,7 @@ Future<DeployAndProvisionResult> deployPendingWalletAndProvision({
           contract != previousContract &&
           connectedCredential == credentialId;
       if (confirmed) {
-        return _confirmedLaterStepFailure(e, activityLog);
+        return _confirmedLaterStepFailure(e, activityLog, refreshBalances);
       }
       final errorMessage = formatLaterStepErrorDetail(e);
       activityLog.error('Deployment failed: $errorMessage');
@@ -231,7 +232,11 @@ Future<DeployAndProvisionResult> deployPendingWalletAndProvision({
 
     final fundingError = failedFundingError(deployResult.fundResult);
     if (fundingError != null) {
-      return _confirmedLaterStepFailure(fundingError, activityLog);
+      return _confirmedLaterStepFailure(
+        fundingError,
+        activityLog,
+        refreshBalances,
+      );
     }
 
     activityLog.success(
@@ -261,16 +266,20 @@ Future<DeployAndProvisionResult> deployPendingWalletAndProvision({
   });
 }
 
-/// Logs [error] once as a step that failed after the confirmed deployment and
-/// returns the matching confirmed-failure result.
-DeployAndProvisionResult _confirmedLaterStepFailure(
+/// Logs [error] once as a step that failed after the confirmed deployment,
+/// refreshes the balances in the state, and returns the matching
+/// confirmed-failure result.
+Future<DeployAndProvisionResult> _confirmedLaterStepFailure(
   Object error,
   ActivityLogNotifier activityLog,
-) {
+  Future<void> Function() refreshBalances,
+) async {
+  final message = logDeploymentConfirmedError(error, activityLog);
+  await refreshBalances();
   return DeployAndProvisionResult(
     success: false,
     deploymentConfirmed: true,
     xlmBalance: '0.0',
-    error: logDeploymentConfirmedError(error, activityLog),
+    error: message,
   );
 }

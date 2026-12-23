@@ -200,6 +200,12 @@ void main() {
               kitConn.setConnected(_pendingContractId, credentialId);
               throw Exception('Network timeout after the wallet connected');
             },
+        fetchBalance:
+            ({
+              required String contract,
+              required String account,
+              required String rpcUrl,
+            }) async => BigInt.from(100000000),
       );
 
       final result = await flow.deployPendingAndProvision(
@@ -215,11 +221,12 @@ void main() {
         startsWith('Deployment confirmed. A later step failed: '),
       );
 
-      // Reconciled to the new deployed contract; old balances cleared.
+      // Reconciled to the new deployed contract; its XLM balance is read and
+      // the old DEMO balance cleared.
       expect(demoState.currentState.isConnected, isTrue);
       expect(demoState.currentState.contractId, _pendingContractId);
       expect(demoState.currentState.credentialId, _pendingCredId);
-      expect(demoState.currentState.xlmBalance, isNull);
+      expect(demoState.currentState.xlmBalance, '10');
       expect(demoState.currentState.demoTokenBalance, isNull);
 
       final errorEntries = container
@@ -252,6 +259,12 @@ void main() {
               }) async {
                 throw Exception('RPC simulation failed');
               },
+          fetchBalance:
+              ({
+                required String contract,
+                required String account,
+                required String rpcUrl,
+              }) async => BigInt.from(100000000),
         );
 
         final result = await flow.deployPendingAndProvision(

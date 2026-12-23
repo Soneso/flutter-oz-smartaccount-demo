@@ -347,7 +347,7 @@ void main() {
   group('WalletCreationFlow: confirmed later failures', () {
     test(
       'failed fundResult returns laterStepError with the wallet IDs, '
-      '0.0 XLM, null DEMO/txHash, a single log, and no refresh or mint',
+      '0.0 XLM, null DEMO/txHash, one error log, the balance read, and no mint',
       () async {
         final ops = MockWalletOperations()
           ..result = WalletCreationFixtures.validSdkResult(
@@ -395,7 +395,8 @@ void main() {
         );
         expect(deps.state.isConnected, isTrue);
         expect(deps.state.contractId, WalletCreationFixtures.defaultContractId);
-        expect(fetchCalls, 0);
+        expect(fetchCalls, 1);
+        expect(deps.state.xlmBalance, '10');
         expect(tokenSvc.callCount, 0);
         expect(
           deps.logEntries.any((e) => e.level == LogLevel.success),
@@ -409,6 +410,42 @@ void main() {
       },
     );
 
+    test('failed balance read after a failed fundResult is logged and leaves '
+        'the funding failure', () async {
+      final deps = WalletCreationFixtures.makeFlowWithDeps(
+        walletOps: MockWalletOperations()
+          ..result = WalletCreationFixtures.validSdkResult(
+            fundResult: const OZFundWalletResult(success: false),
+          ),
+        fetchBalance:
+            ({
+              required String contract,
+              required String account,
+              required String rpcUrl,
+            }) async => throw MockNetworkError(),
+      );
+
+      final result = await deps.flow.createWallet(
+        username: 'FundedFail',
+        autoSubmit: true,
+      );
+
+      expect(
+        result.laterStepError,
+        'Deployment confirmed. A later step failed: Wallet funding failed.',
+      );
+      expect(deps.state.xlmBalance, isNull);
+      expect(
+        deps.logEntries
+            .where((e) => e.level == LogLevel.error)
+            .map((e) => e.message),
+        unorderedEquals([
+          result.laterStepError,
+          startsWith('Failed to refresh balance: '),
+        ]),
+      );
+    });
+
     test(
       'failure preserving an unchanged older wallet is NOT classified as '
       'confirmed; throws creationFailed and preserves older connection',
@@ -419,7 +456,15 @@ void main() {
             WalletCreationFixtures.altCredentialId,
           )
           ..error = MockNetworkError();
-        final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+        final deps = WalletCreationFixtures.makeFlowWithDeps(
+          walletOps: ops,
+          fetchBalance:
+              ({
+                required String contract,
+                required String account,
+                required String rpcUrl,
+              }) async => BigInt.from(100000000),
+        );
         deps.demoState.applyConnection(
           WalletCreationFixtures.altContractId,
           WalletCreationFixtures.altCredentialId,
@@ -792,7 +837,15 @@ void main() {
         'confirmed-failure result and logs that exact message once', () async {
       final ops = MockWalletOperations()
         ..result = WalletCreationFixtures.invalidKeyResult();
-      final deps = WalletCreationFixtures.makeFlowWithDeps(walletOps: ops);
+      final deps = WalletCreationFixtures.makeFlowWithDeps(
+        walletOps: ops,
+        fetchBalance:
+            ({
+              required String contract,
+              required String account,
+              required String rpcUrl,
+            }) async => BigInt.from(100000000),
+      );
 
       final result = await deps.flow.createWallet(
         username: 'HeidiConfirmed',
@@ -812,6 +865,7 @@ void main() {
         ),
       );
       expect(deps.state.isConnected, isTrue);
+      expect(deps.state.xlmBalance, '10');
       final errorLogs = deps.logEntries
           .where((e) => e.level == LogLevel.error)
           .toList();
