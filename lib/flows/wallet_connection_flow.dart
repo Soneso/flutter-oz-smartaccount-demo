@@ -8,6 +8,7 @@
 /// - [connectWithPasskey]: session restore with WebAuthn fallback.
 /// - [openWalletByAddress]: connect a contract address without a passkey.
 /// - [finalizeAmbiguous]: resolve picker selection after Ambiguous result.
+/// - [connectSavedWallet]: connect the wallet the app saved.
 /// - [retryPendingDeploy]: deploy a pending credential and provision tokens.
 /// - [deletePendingCredential] — remove a pending credential from storage.
 /// - [loadPendingCredentials] — list pending (undeployed) credentials.
@@ -197,11 +198,11 @@ final class WalletConnectionOperationsAdapter
 // WalletConnectionFlow
 // ---------------------------------------------------------------------------
 
-/// Business logic for the wallet connection screen.
+/// Business logic for the wallet connection screen and the main screen's
+/// connect of the saved wallet.
 ///
-/// Construct once per screen instance, passing the Riverpod notifiers and
-/// required SDK adapters. This makes the flow fully unit-testable without
-/// requiring a widget environment.
+/// Construct with the Riverpod notifiers and required SDK adapters. This makes
+/// the flow fully unit-testable without requiring a widget environment.
 final class WalletConnectionFlow {
   /// Constructs a flow with injected dependencies.
   WalletConnectionFlow({
@@ -298,9 +299,11 @@ final class WalletConnectionFlow {
   // Public: finalizeAmbiguous
   // -------------------------------------------------------------------------
 
-  /// Resolves an Ambiguous result by connecting to the user-selected address.
+  /// Connects to the address picked after an Ambiguous result, or to the saved
+  /// wallet's.
   ///
-  /// Runs under the shared connection lock without re-prompting WebAuthn.
+  /// Runs under the shared connection lock. The SDK can prompt for the passkey
+  /// after it has checked the wallet.
   Future<ConnectionResultConnected?> finalizeAmbiguous({
     required String credentialId,
     required String contractAddress,
@@ -336,6 +339,19 @@ final class WalletConnectionFlow {
         rethrow;
       }
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Public: connectSavedWallet
+  // -------------------------------------------------------------------------
+
+  /// Requires [WalletConnectionState.savedWallet].
+  Future<ConnectionResultConnected?> connectSavedWallet() {
+    final wallet = _demoState.currentState.savedWallet!;
+    return finalizeAmbiguous(
+      credentialId: wallet.credentialId,
+      contractAddress: wallet.contractId,
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -442,6 +458,11 @@ final class WalletConnectionFlow {
     }
 
     final connected = sdkResult as OZConnectWalletConnected;
+    await removeSavedWallet(
+      connectedContractId: connected.contractId,
+      demoState: _demoState,
+      activityLog: _activityLog,
+    );
     await _mainScreenFlow?.refreshBalances();
     final shortAddr = truncateAddress(connected.contractId);
     final safeCredId = redactId(connected.credentialId);

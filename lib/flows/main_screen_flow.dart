@@ -2,8 +2,9 @@
 ///
 /// [MainScreenFlow] is the single entry point for kit initialisation, balance
 /// refresh, and session teardown on the main screen. The [MainScreen] widget
-/// delegates every SDK interaction here; screens must not call into the SDK
-/// directly.
+/// delegates every SDK interaction here, except the connect of the saved
+/// wallet, which [WalletConnectionFlow] runs; screens must not call into the
+/// SDK directly.
 ///
 /// Concurrency:
 /// All public methods are `async`. Callers await them from widget callbacks.
@@ -23,7 +24,7 @@
 ///   other refresh errors are caught and logged; stale balance labels remain
 ///   visible while the error is shown in the log.
 /// - [restoreSession]: reconnects the saved session without a passkey
-///   prompt; an error goes to the activity log and leaves the app
+///   prompt; a failed restore goes to the activity log and leaves the app
 ///   disconnected.
 /// - [disconnect]: calls SDK disconnect under the shared connection lock and
 ///   reconciles [DemoStateNotifier] with the kit's actual connection state.
@@ -37,6 +38,7 @@ import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 import '../config/demo_config.dart' as config;
 import '../state/activity_log_state.dart';
 import '../state/demo_state.dart';
+import '../state/saved_wallet_store.dart';
 import '../token/demo_token_service.dart';
 import '../util/error_utils.dart';
 import '../util/format_utils.dart';
@@ -282,9 +284,14 @@ class MainScreenFlow {
   /// Runs under [DemoStateNotifier.runConnectionFlow] and reconciles
   /// [DemoStateNotifier] with the kit's live connection.
   /// [WalletConnectionState.isRestoringSession] is true from the call until
-  /// the restore ends. A restored wallet logs "Restored from saved session";
-  /// no saved session logs nothing; an error logs one line with the reason
-  /// and leaves the app disconnected. Does nothing without a kit.
+  /// this method ends. The restore logs "Restored from saved session" for a
+  /// restored wallet, nothing without a saved session, and one line with the
+  /// reason for an error, which leaves the app disconnected. Does nothing
+  /// without a kit.
+  ///
+  /// After the restore, the saved wallet goes into the state, and is removed if
+  /// the restore connected it. A failed read, write or removal of the saved
+  /// wallet logs its own line, and the start goes on.
   Future<void> restoreSession() async {
     if (_restoreStarted) return;
     final customConnect = _connectWallet;
@@ -294,8 +301,10 @@ class MainScreenFlow {
     _demoState.setRestoringSession(true);
     try {
       await _demoState.runConnectionFlow(() async {
+        OZConnectWalletResult? result;
+        var restoreReturnedNull = false;
         try {
-          final result = await reconcileConnection(
+          result = await reconcileConnection(
             demoState: _demoState,
             readConnection: _readConnection,
             // Default options: restore only, never a passkey prompt.
@@ -303,6 +312,7 @@ class MainScreenFlow {
                 ? customConnect(const OZConnectWalletOptions())
                 : kit!.walletOperations.connectWallet(),
           );
+          restoreReturnedNull = result == null;
           if (result is OZConnectWalletConnected) {
             _activityLog.success('Restored from saved session');
           }
@@ -311,9 +321,61 @@ class MainScreenFlow {
             'Session restore failed: ${classifyError(e).message}',
           );
         }
+        await _showSavedWallet(readSession: restoreReturnedNull);
+        if (result is OZConnectWalletConnected) {
+          await removeSavedWallet(
+            connectedContractId: result.contractId,
+            demoState: _demoState,
+            activityLog: _activityLog,
+          );
+        }
       });
     } finally {
       _demoState.setRestoringSession(false);
+    }
+  }
+
+  /// The stored session's wallet goes into the state even when it cannot be
+  /// saved. Without one, or without [readSession], the saved wallet does.
+  Future<void> _showSavedWallet({required bool readSession}) async {
+    final store = _demoState.savedWalletStore;
+    if (store == null) return;
+    final sessionWallet = readSession ? await _readSessionWallet() : null;
+    if (sessionWallet == null) {
+      try {
+        _demoState.setSavedWallet(await store.read());
+      } catch (e) {
+        _activityLog.error(
+          'Loading the saved wallet failed: ${classifyError(e).message}',
+        );
+      }
+      return;
+    }
+    _demoState.setSavedWallet(sessionWallet);
+    try {
+      await store.write(sessionWallet);
+    } catch (e) {
+      _activityLog.error(
+        'Saving the wallet failed: ${classifyError(e).message}',
+      );
+    }
+  }
+
+  /// Null without a stored session and when reading it fails.
+  Future<SavedWallet?> _readSessionWallet() async {
+    try {
+      final session = await _demoState.storage?.getSession();
+      return session == null
+          ? null
+          : (
+              credentialId: session.credentialId,
+              contractId: session.contractId,
+            );
+    } catch (e) {
+      _activityLog.error(
+        'Reading the stored session failed: ${classifyError(e).message}',
+      );
+      return null;
     }
   }
 

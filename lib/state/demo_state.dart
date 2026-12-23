@@ -7,6 +7,7 @@ import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 import '../wallet/demo_ed25519_adapter.dart';
 import '../wallet/external_signer_manager_adapter.dart';
 import '../wallet/wallet_connector.dart';
+import 'saved_wallet_store.dart';
 
 // ---------------------------------------------------------------------------
 // Connection state & snapshots
@@ -44,6 +45,7 @@ final class WalletConnectionState {
     this.demoTokenBalance,
     this.connectionGeneration = 0,
     this.isRestoringSession = false,
+    this.savedWallet,
   });
 
   /// True when the kit has an active confirmed wallet connection.
@@ -72,6 +74,9 @@ final class WalletConnectionState {
   /// True while the saved session is being restored at app start.
   final bool isRestoringSession;
 
+  /// Wallet offered for reconnection while disconnected.
+  final SavedWallet? savedWallet;
+
   /// Account scope combining [contractId] and [connectionGeneration].
   ConnectionScope get connectionScope =>
       (contractId: contractId, generation: connectionGeneration);
@@ -85,7 +90,8 @@ final class WalletConnectionState {
       demoTokenContractId = null,
       demoTokenBalance = null,
       connectionGeneration = 0,
-      isRestoringSession = false;
+      isRestoringSession = false,
+      savedWallet = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -111,6 +117,9 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
 
   /// Platform-specific storage adapter. Must be set before the kit is created.
   OZStorageAdapter? storage;
+
+  /// Without it no wallet is saved or offered.
+  SavedWalletStore? savedWalletStore;
 
   /// Platform-specific wallet connector singleton.
   ///
@@ -227,6 +236,7 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
           ? state.connectionGeneration + 1
           : state.connectionGeneration,
       isRestoringSession: state.isRestoringSession,
+      savedWallet: state.savedWallet,
     );
   }
 
@@ -261,6 +271,7 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
       demoTokenBalance: state.demoTokenBalance,
       connectionGeneration: state.connectionGeneration,
       isRestoringSession: state.isRestoringSession,
+      savedWallet: state.savedWallet,
     );
   }
 
@@ -275,6 +286,7 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
       demoTokenBalance: state.demoTokenBalance,
       connectionGeneration: state.connectionGeneration,
       isRestoringSession: state.isRestoringSession,
+      savedWallet: state.savedWallet,
     );
   }
 
@@ -289,6 +301,7 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
       demoTokenBalance: balance,
       connectionGeneration: state.connectionGeneration,
       isRestoringSession: state.isRestoringSession,
+      savedWallet: state.savedWallet,
     );
   }
 
@@ -303,6 +316,21 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
       demoTokenBalance: state.demoTokenBalance,
       connectionGeneration: state.connectionGeneration,
       isRestoringSession: restoring,
+      savedWallet: state.savedWallet,
+    );
+  }
+
+  void setSavedWallet(SavedWallet? wallet) {
+    state = WalletConnectionState(
+      isConnected: state.isConnected,
+      contractId: state.contractId,
+      credentialId: state.credentialId,
+      xlmBalance: state.xlmBalance,
+      demoTokenContractId: state.demoTokenContractId,
+      demoTokenBalance: state.demoTokenBalance,
+      connectionGeneration: state.connectionGeneration,
+      isRestoringSession: state.isRestoringSession,
+      savedWallet: wallet,
     );
   }
 
@@ -380,6 +408,7 @@ class DemoStateNotifier extends Notifier<WalletConnectionState> {
       demoTokenBalance: state.demoTokenBalance,
       connectionGeneration: state.connectionGeneration,
       isRestoringSession: state.isRestoringSession,
+      savedWallet: state.savedWallet,
     );
   }
 }

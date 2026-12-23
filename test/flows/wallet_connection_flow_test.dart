@@ -20,6 +20,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_account_demo/config/demo_config.dart' as config;
 import 'package:smart_account_demo/flows/connection_lifecycle.dart';
+import 'package:smart_account_demo/flows/main_screen_flow.dart';
 import 'package:smart_account_demo/flows/wallet_connection_flow.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
@@ -75,6 +76,144 @@ void main() {
         WalletConnectionFixtures.defaultContractId,
       );
       expect(container.read(activityLogProvider), isEmpty);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // The saved wallet
+  // ---------------------------------------------------------------------------
+
+  group('WalletConnectionFlow: the saved wallet', () {
+    const saved = (
+      credentialId: WalletConnectionFixtures.defaultCredentialId,
+      contractId: WalletConnectionFixtures.defaultContractId,
+    );
+
+    (WalletConnectionFlowDeps, InMemorySavedWalletStore) makeSaved({
+      BalanceFetcher? fetchBalance,
+    }) {
+      final ops = MockWalletConnectionOperations();
+      final deps = WalletConnectionFixtures.makeFlow(
+        walletOps: ops,
+        fetchBalance: fetchBalance,
+        disconnectKit: () async => ops.kitConnection.clear(),
+      );
+      final store = InMemorySavedWalletStore(saved);
+      deps.demoState
+        ..savedWalletStore = store
+        ..setSavedWallet(saved);
+      deps.walletOps.connectResult = WalletConnectionFixtures.connectedResult();
+      return (deps, store);
+    }
+
+    test('connects with exactly the saved pair and removes it', () async {
+      final (deps, store) = makeSaved();
+
+      expect(await deps.flow.connectSavedWallet(), isNotNull);
+
+      expect(
+        deps.walletOps.lastConnectOptions,
+        OZConnectWalletOptions(
+          credentialId: saved.credentialId,
+          contractId: saved.contractId,
+        ),
+      );
+      expect(store.writes, 0);
+      expect(store.wallet, isNull);
+      expect(deps.state.savedWallet, isNull);
+    });
+
+    for (final (outcome, error) in [
+      ('an error', MockNetworkError()),
+      ('a cancelled passkey', makeCancelledError()),
+      ('no wallet', null),
+    ]) {
+      test('keeps the pair when the connect ends with $outcome', () async {
+        final (deps, store) = makeSaved();
+        deps.walletOps
+          ..connectError = error
+          ..connectResult = null;
+
+        await expectLater(
+          deps.flow.connectSavedWallet(),
+          error == null ? completion(isNull) : throwsA(same(error)),
+        );
+
+        expect(store.wallet, saved);
+        expect(deps.state.savedWallet, saved);
+      });
+    }
+
+    test('removes the pair before a cancelled balance read', () async {
+      final (deps, store) = makeSaved(
+        fetchBalance:
+            ({required contract, required account, required rpcUrl}) async =>
+                throw makeCancelledError(),
+      );
+
+      await expectLater(
+        deps.flow.connectSavedWallet(),
+        throwsA(isA<WebAuthnCancelled>()),
+      );
+
+      expect(store.wallet, isNull);
+      expect(deps.state.savedWallet, isNull);
+    });
+
+    test('a failed removal keeps the connect, and the next start removes '
+        'the pair', () async {
+      final (deps, store) = makeSaved();
+      store.removeError = MockNetworkError();
+
+      expect(await deps.flow.connectSavedWallet(), isNotNull);
+      expect(deps.state.savedWallet, isNull);
+      expect(
+        deps.logEntries.where((e) => e.level == LogLevel.error).single.message,
+        startsWith('Removing the saved wallet failed: '),
+      );
+
+      store.removeError = null;
+      final next = ProviderContainer();
+      addTearDown(next.dispose);
+      final demoState = next.read(demoStateProvider.notifier)
+        ..savedWalletStore = store;
+      await MainScreenFlow(
+        demoState: demoState,
+        activityLog: next.read(activityLogProvider.notifier),
+        readConnection: deps.kitConnection.read,
+        connectWallet: (_) async => deps.walletOps.connectResult,
+      ).restoreSession();
+      expect(store.wallet, isNull);
+      expect(demoState.currentState.savedWallet, isNull);
+    });
+
+    test('a passkey connect removes only the pair of its contract, and '
+        'Disconnect keeps it', () async {
+      final (deps, store) = makeSaved(
+        fetchBalance:
+            ({required contract, required account, required rpcUrl}) async =>
+                contract == config.nativeTokenContract
+                ? BigInt.from(1000000000)
+                : BigInt.from(2000000000),
+      );
+      deps.demoState.updateDemoTokenContract('CDEMO');
+      deps.walletOps.connectResult = WalletConnectionFixtures.connectedResult(
+        contractId: WalletConnectionFixtures.altContractId,
+      );
+
+      await deps.flow.connectWithPasskey();
+      expect(deps.state.xlmBalance, '100');
+      expect(deps.state.demoTokenBalance, '200');
+      expect(deps.state.savedWallet, saved);
+      await deps.mainScreenFlow!.disconnect();
+      expect(deps.state.isConnected, isFalse);
+      expect(store.wallet, saved);
+      expect(deps.state.savedWallet, saved);
+
+      deps.walletOps.connectResult = WalletConnectionFixtures.connectedResult();
+      await deps.flow.connectWithPasskey();
+      expect(store.wallet, isNull);
+      expect(deps.state.savedWallet, isNull);
     });
   });
 

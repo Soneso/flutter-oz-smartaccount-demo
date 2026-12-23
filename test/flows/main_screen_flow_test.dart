@@ -6,8 +6,9 @@
 /// - [refreshBalances] covers guard conditions: disconnected state exits early,
 ///   nil kit exits early. Live network is NOT required.
 /// - [restoreSession] restores silently, logs the outcome, disables the
-///   entries while it runs, and runs once.
-/// - [disconnect] verifies all state is cleared and a log entry is added.
+///   entries while it runs, runs once, and offers the saved wallet.
+/// - [disconnect] verifies the connection state is cleared and a log entry is
+///   added.
 /// - [describeKitEvent] maps each [OZSmartAccountEvent] type to the expected
 ///   [LogLevel] and message pattern.
 /// - Screens-never-call-SDK guard reads every file in [lib/screens/] and
@@ -27,6 +28,9 @@ import 'package:smart_account_demo/state/demo_state.dart';
 import 'package:smart_account_demo/util/error_utils.dart';
 import 'package:smart_account_demo/util/format_utils.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
+
+import 'context_rule_test_support.dart' show MockWebAuthnProvider;
+import 'wallet_connection_test_support.dart';
 
 // ---------------------------------------------------------------------------
 // Project-root locator
@@ -76,6 +80,73 @@ OZSmartAccountKit buildMinimalKit() {
   return OZSmartAccountKit.create(
     config: buildDemoKitConfig(storage: OZInMemoryStorageAdapter()),
   );
+}
+
+const _sessionWallet = (
+  credentialId: WalletConnectionFixtures.defaultCredentialId,
+  contractId: WalletConnectionFixtures.defaultContractId,
+);
+const _earlierWallet = (
+  credentialId: WalletConnectionFixtures.altCredentialId,
+  contractId: WalletConnectionFixtures.altContractId,
+);
+const _wait = Duration(seconds: 5);
+
+/// Storage that holds the session of [_sessionWallet], expiring [validFor]
+/// from now, with a session read that can fail or wait.
+class _SessionStorage extends OZInMemoryStorageAdapter {
+  _SessionStorage([Duration validFor = const Duration(days: 1)]) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    saveSession(
+      OZStoredSession(
+        credentialId: _sessionWallet.credentialId,
+        contractId: _sessionWallet.contractId,
+        connectedAt: now,
+        expiresAt: now + validFor.inMilliseconds,
+      ),
+    );
+  }
+
+  Object? readError;
+  int reads = 0;
+  final secondRead = Completer<void>();
+  final secondReadGate = Completer<void>();
+
+  @override
+  Future<OZStoredSession?> getSession() async {
+    if (readError case final Object e) throw e;
+    if (++reads == 2) {
+      secondRead.complete();
+      await secondReadGate.future;
+    }
+    return super.getSession();
+  }
+}
+
+/// Runs one start whose restore is [connect].
+Future<(DemoStateNotifier, List<LogEntry>)> _start(
+  InMemorySavedWalletStore store, {
+  OZStorageAdapter? storage,
+  Future<OZConnectWalletResult?> Function()? connect,
+}) async {
+  final (container, demoState, activityLog) = makeTestSetup();
+  demoState
+    ..storage = storage
+    ..savedWalletStore = store;
+  final kitConnection = FakeKitConnection();
+  await MainScreenFlow(
+    demoState: demoState,
+    activityLog: activityLog,
+    readConnection: kitConnection.read,
+    connectWallet: (_) async {
+      final result = await connect?.call();
+      if (result is OZConnectWalletConnected) {
+        kitConnection.setConnected(result.contractId, result.credentialId);
+      }
+      return result;
+    },
+  ).restoreSession().timeout(_wait);
+  return (demoState, container.read(activityLogProvider));
 }
 
 // ---------------------------------------------------------------------------
@@ -280,6 +351,133 @@ void main() {
       await flow.restoreSession();
       expect(calls, 1);
     });
+  });
+
+  group('MainScreenFlow.restoreSession: the saved wallet', () {
+    for (final (session, days) in [('a valid', 1), ('an expired', -1)]) {
+      test('copies $session session of 3.14.0 to the store', () async {
+        final (_, demoState, activityLog) = makeTestSetup();
+        final webauthn = MockWebAuthnProvider();
+        final storage = _SessionStorage(Duration(days: days));
+        final store = InMemorySavedWalletStore();
+        demoState
+          ..storage = storage
+          ..savedWalletStore = store
+          ..kit = OZSmartAccountKit.create(
+            config: buildDemoKitConfig(
+              storage: storage,
+              webauthnProvider: webauthn,
+            ),
+          );
+
+        final restore = MainScreenFlow(
+          demoState: demoState,
+          activityLog: activityLog,
+        ).restoreSession();
+        await storage.secondRead.future.timeout(_wait);
+        expect(demoState.currentState.isRestoringSession, isTrue);
+        storage.secondReadGate.complete();
+        await restore.timeout(_wait);
+
+        expect(demoState.currentState.savedWallet, _sessionWallet);
+        expect(store.wallet, _sessionWallet);
+        final stored = (await storage.getSession())!;
+        expect((
+          credentialId: stored.credentialId,
+          contractId: stored.contractId,
+        ), _sessionWallet);
+        expect(webauthn.authenticateCallCount, 0);
+      });
+    }
+
+    test(
+      'without a session shows the earlier wallet, store untouched',
+      () async {
+        final store = InMemorySavedWalletStore(_earlierWallet);
+        final (demoState, log) = await _start(
+          store,
+          storage: OZInMemoryStorageAdapter(),
+        );
+
+        expect(demoState.currentState.savedWallet, _earlierWallet);
+        expect(store.wallet, _earlierWallet);
+        expect(store.writes, 0);
+        expect(log, isEmpty);
+      },
+    );
+
+    const failure = DemoError(
+      message: 'Unavailable.',
+      category: DemoErrorCategory.unexpected,
+    );
+
+    for (final (step, store, storage, shown, line) in [
+      (
+        'session read',
+        InMemorySavedWalletStore(_earlierWallet),
+        _SessionStorage()..readError = failure,
+        _earlierWallet,
+        'Reading the stored session failed',
+      ),
+      (
+        'write',
+        InMemorySavedWalletStore(_earlierWallet)..writeError = failure,
+        _SessionStorage(),
+        _sessionWallet,
+        'Saving the wallet failed',
+      ),
+      (
+        'load',
+        InMemorySavedWalletStore(_earlierWallet)..readError = failure,
+        null,
+        null,
+        'Loading the saved wallet failed',
+      ),
+    ]) {
+      test('a failed $step logs one line and the start ends', () async {
+        final (demoState, log) = await _start(store, storage: storage);
+
+        expect(demoState.currentState.savedWallet, shown);
+        expect(demoState.currentState.isRestoringSession, isFalse);
+        expect(store.wallet, _earlierWallet);
+        expect(log.single.message, '$line: Unavailable.');
+      });
+    }
+
+    test('a restore that throws copies nothing', () async {
+      final store = InMemorySavedWalletStore(_earlierWallet);
+      final (demoState, log) = await _start(
+        store,
+        storage: _SessionStorage(),
+        connect: () async => throw failure,
+      );
+
+      expect(demoState.currentState.savedWallet, _earlierWallet);
+      expect(store.writes, 0);
+      expect(log.single.message, 'Session restore failed: Unavailable.');
+    });
+
+    for (final (outcome, contractId, kept) in [
+      ('another wallet keeps', _sessionWallet.contractId, _earlierWallet),
+      ('the saved wallet removes', _earlierWallet.contractId, null),
+    ]) {
+      test('a restore that connects $outcome the pair', () async {
+        final store = InMemorySavedWalletStore(_earlierWallet);
+        final (demoState, _) = await _start(
+          store,
+          storage: _SessionStorage(),
+          connect: () async => WalletConnectionFixtures.connectedResult(
+            contractId: contractId,
+            restoredFromSession: true,
+          ),
+        );
+
+        expect(demoState.currentState.contractId, contractId);
+        expect(demoState.currentState.savedWallet, kept);
+        expect(store.wallet, kept);
+        expect(store.writes, 0);
+      });
+    }
   });
 
   // -------------------------------------------------------------------------

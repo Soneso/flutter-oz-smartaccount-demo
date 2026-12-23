@@ -406,14 +406,15 @@ final class MockBuilderEnvironment
 // MockWebAuthnProvider
 // ---------------------------------------------------------------------------
 
-/// Minimal [WebAuthnProvider] for builder-flow tests. Only the [register]
-/// path is exercised; [authenticate] throws to surface unexpected calls.
+/// Minimal [WebAuthnProvider] for builder-flow and restore tests. Only
+/// [register] answers; [authenticate] counts the call and throws to surface it.
 final class MockWebAuthnProvider implements WebAuthnProvider {
   MockWebAuthnProvider({this.registerResult, this.registerError});
 
   WebAuthnRegistrationResult? registerResult;
   Object? registerError;
   int registerCallCount = 0;
+  int authenticateCallCount = 0;
   String? lastRegisterUserName;
 
   @override
@@ -441,8 +442,9 @@ final class MockWebAuthnProvider implements WebAuthnProvider {
     required Uint8List challenge,
     List<WebAuthnAllowCredential>? allowCredentials,
   }) async {
+    authenticateCallCount++;
     throw UnimplementedError(
-      'MockWebAuthnProvider.authenticate is not used in builder tests.',
+      'MockWebAuthnProvider.authenticate is not expected to be called.',
     );
   }
 }

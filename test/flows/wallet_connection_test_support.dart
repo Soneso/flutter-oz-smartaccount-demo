@@ -5,6 +5,7 @@
 /// data builders, and helper functions for assembling test dependencies.
 library;
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,6 +14,7 @@ import 'package:smart_account_demo/flows/main_screen_flow.dart';
 import 'package:smart_account_demo/flows/wallet_connection_flow.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
+import 'package:smart_account_demo/state/saved_wallet_store.dart';
 import 'package:smart_account_demo/token/demo_token_service.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
@@ -164,6 +166,42 @@ final class MockCredentialOperations implements CredentialOperationsType {
     lastDeletedCredentialId = credentialId;
     final e = deleteError;
     if (e != null) throw e;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// InMemorySavedWalletStore
+// ---------------------------------------------------------------------------
+
+/// In-memory [SavedWalletStore] with switchable failures.
+final class InMemorySavedWalletStore implements SavedWalletStore {
+  InMemorySavedWalletStore([this.wallet]);
+
+  SavedWallet? wallet;
+  int writes = 0;
+  Object? readError;
+  Object? writeError;
+  Object? removeError;
+  Completer<void>? writeGate;
+
+  @override
+  Future<SavedWallet?> read() async {
+    if (readError case final Object e) throw e;
+    return wallet;
+  }
+
+  @override
+  Future<void> write(SavedWallet wallet) async {
+    writes++;
+    await writeGate?.future;
+    if (writeError case final Object e) throw e;
+    this.wallet = wallet;
+  }
+
+  @override
+  Future<void> remove() async {
+    if (removeError case final Object e) throw e;
+    wallet = null;
   }
 }
 

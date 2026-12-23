@@ -1,11 +1,14 @@
 /// Main dashboard screen.
 ///
 /// This screen reads from [DemoStateNotifier] and [ActivityLogNotifier] via
-/// Riverpod and delegates every SDK interaction to [MainScreenFlow]. Screens
-/// must not call into the SDK directly.
+/// Riverpod and delegates every SDK interaction to [MainScreenFlow], except the
+/// connect of the saved wallet, which [WalletConnectionFlow] runs. Screens must
+/// not call into the SDK directly.
 ///
 /// State branches:
 /// - Not Connected: placeholder with [Create Wallet] and [Connect Wallet] CTAs.
+///   While a wallet is saved, [SavedWalletSection] takes the place of
+///   [Create Wallet].
 /// - Connected: full [WalletStatusCard] with balances, navigation grid, and
 ///   the outlined [Disconnect] button. The kit connects only after confirmed
 ///   deployment and accepted-code verification.
@@ -18,13 +21,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../flows/main_screen_flow.dart';
+import '../flows/wallet_connection_flow.dart' show ConnectionResultConnected;
 import '../navigation/routes.dart';
 import '../state/demo_state.dart';
 import '../state/main_screen_flow_provider.dart';
 import '../state/pending_request_count_provider.dart';
 import '../state/theme_mode_provider.dart';
+import '../state/wallet_connection_flow_provider.dart';
 import '../theme/spacing.dart';
 import '../widgets/activity_log_card.dart';
+import '../widgets/saved_wallet_section.dart';
 import '../widgets/wallet_status_card.dart';
 
 // ---------------------------------------------------------------------------
@@ -46,9 +52,9 @@ import '../widgets/wallet_status_card.dart';
 /// [MainScreenFlow.refreshBalances] and refreshes the pending-escalation count.
 ///
 /// Screens-never-call-SDK rule:
-/// This screen interacts only with [MainScreenFlow], [DemoStateNotifier], and
-/// [ActivityLogNotifier]. It never references the smart account kit or any of
-/// its managers directly.
+/// This screen interacts only with [MainScreenFlow], [WalletConnectionFlow],
+/// [DemoStateNotifier], and [ActivityLogNotifier]. It never references the
+/// smart account kit or any of its managers directly.
 class MainScreen extends ConsumerStatefulWidget {
   /// Creates a [MainScreen].
   const MainScreen({super.key});
@@ -74,9 +80,9 @@ class _MainScreenState extends ConsumerState<MainScreen> {
   /// ended, also when the kit start failed.
   bool _startupSettled = false;
 
-  /// Whether Create Wallet and Connect Wallet may start now. Their callbacks
-  /// ask at tap time, because a frame built before a restore began still
-  /// holds enabled callbacks.
+  /// Whether Create Wallet, Connect Wallet and the saved wallet's connect may
+  /// start now. Their callbacks ask at tap time, because a frame built before
+  /// a restore began still holds enabled callbacks.
   bool get _canStartWallet =>
       _startupSettled && !ref.read(demoStateProvider).isRestoringSession;
 
@@ -131,6 +137,12 @@ class _MainScreenState extends ConsumerState<MainScreen> {
       _flow.refreshBalances(),
       ref.read(pendingRequestCountProvider.notifier).refresh(),
     ]);
+  }
+
+  /// The flow is present: a saved wallet is in the state only after a restore
+  /// with a kit.
+  Future<ConnectionResultConnected?> _connectSavedWallet() {
+    return ref.read(walletConnectionFlowProvider)!.connectSavedWallet();
   }
 
   @override
@@ -204,6 +216,7 @@ class _MainScreenState extends ConsumerState<MainScreen> {
       return _buildNotConnectedBranch(
         context,
         restoring: !_startupSettled || state.isRestoringSession,
+        savedAddress: state.savedWallet?.contractId,
       );
     }
 
@@ -223,6 +236,7 @@ class _MainScreenState extends ConsumerState<MainScreen> {
   List<Widget> _buildNotConnectedBranch(
     BuildContext context, {
     required bool restoring,
+    required String? savedAddress,
   }) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
@@ -241,18 +255,25 @@ class _MainScreenState extends ConsumerState<MainScreen> {
         ),
       ),
       const SizedBox(height: 24),
-      SizedBox(
-        width: double.infinity,
-        child: FilledButton.icon(
-          onPressed: restoring
-              ? null
-              : () {
-                  if (_canStartWallet) context.push(AppRoutes.walletCreation);
-                },
-          icon: const Icon(Icons.add_circle_outline),
-          label: const Text('Create Wallet'),
+      if (savedAddress != null)
+        SavedWalletSection(
+          address: savedAddress,
+          isEnabled: () => _canStartWallet,
+          onConnect: _connectSavedWallet,
+        )
+      else
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: restoring
+                ? null
+                : () {
+                    if (_canStartWallet) context.push(AppRoutes.walletCreation);
+                  },
+            icon: const Icon(Icons.add_circle_outline),
+            label: const Text('Create Wallet'),
+          ),
         ),
-      ),
       const SizedBox(height: 12),
       SizedBox(
         width: double.infinity,

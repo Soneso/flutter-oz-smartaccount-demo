@@ -6,6 +6,8 @@
 /// - Startup: one automatic session restore per flow, Create/Connect disabled
 ///   while it runs, its connected, null and error outcomes, the balance
 ///   refresh after it, and a late balance after a wallet change.
+/// - Saved wallet: address, line and button in place of Create Wallet, and what
+///   the button shows.
 /// - Connected: shows [WalletStatusCard] with balances, nav grid, and
 ///   Disconnect; never renders "Wallet Not Deployed" or "Deploy Now".
 /// - AppBar title is "Stellar Smart Account Demo" with "Testnet" subtitle.
@@ -20,16 +22,20 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:smart_account_demo/flows/main_screen_flow.dart';
+import 'package:smart_account_demo/flows/wallet_connection_flow.dart';
 import 'package:smart_account_demo/screens/main_screen.dart';
 import 'package:smart_account_demo/state/activity_log_state.dart';
 import 'package:smart_account_demo/state/coordination_client_provider.dart';
 import 'package:smart_account_demo/state/demo_state.dart';
 import 'package:smart_account_demo/state/main_screen_flow_provider.dart';
 import 'package:smart_account_demo/state/pending_request_count_provider.dart';
+import 'package:smart_account_demo/state/wallet_connection_flow_provider.dart';
 import 'package:smart_account_demo/util/error_utils.dart';
+import 'package:smart_account_demo/widgets/inline_error_banner.dart';
 import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 
 import '../flows/approval_inbox_test_support.dart';
+import '../flows/wallet_connection_test_support.dart';
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -177,6 +183,15 @@ final class _Startup {
             readConnection: () => kit,
           ),
         ),
+        walletConnectionFlowProvider.overrideWith(
+          (ref) => WalletConnectionFlow(
+            demoState: ref.read(demoStateProvider.notifier),
+            activityLog: ref.read(activityLogProvider.notifier),
+            walletOperations: walletOps,
+            credentialOperations: MockCredentialOperations(),
+            readConnection: () => kit,
+          ),
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -184,6 +199,7 @@ final class _Startup {
 
   late final ProviderContainer container;
   final connectCalls = <OZConnectWalletOptions>[];
+  final walletOps = MockWalletConnectionOperations();
   KitConnectionSnapshot kit = (contractId: null, credentialId: null);
 
   DemoStateNotifier get demoState => container.read(demoStateProvider.notifier);
@@ -483,6 +499,114 @@ void main() {
         await tester.pumpWidget(const SizedBox());
       });
     }
+  });
+
+  group('MainScreen: saved wallet', () {
+    const saved = (credentialId: 'cred-saved', contractId: _walletA);
+    const label = 'Connect to Your Wallet';
+
+    Future<_Startup> pumpSaved(WidgetTester tester) async {
+      final h = _Startup(connect: () async => null);
+      h.demoState.savedWalletStore = InMemorySavedWalletStore(saved);
+      await tester.pumpWidget(h.app());
+      await tester.pumpAndSettle();
+      return h;
+    }
+
+    testWidgets('takes the place of Create Wallet, disabled during the start', (
+      tester,
+    ) async {
+      final writeGate = Completer<void>();
+      final h = _Startup(connect: () async => null);
+      final storage = OZInMemoryStorageAdapter();
+      await storage.saveSession(
+        OZStoredSession(
+          credentialId: saved.credentialId,
+          contractId: saved.contractId,
+          connectedAt: 0,
+          expiresAt: 0,
+        ),
+      );
+      h.demoState
+        ..storage = storage
+        ..savedWalletStore = (InMemorySavedWalletStore()
+          ..writeGate = writeGate);
+
+      await tester.pumpWidget(h.app());
+      await tester.pumpAndSettle();
+      expect(find.text('CAAAAAAAAAAA...AAAAAAAABSC4'), findsOneWidget);
+      expect(
+        find.text(
+          'This device has a wallet from an earlier version of the app. '
+          'Connect to it.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Connect Wallet'), findsOneWidget);
+      expect(find.text('Create Wallet'), findsNothing);
+      expect(_cta(tester, label).onPressed, isNull);
+
+      writeGate.complete();
+      await tester.pumpAndSettle();
+      expect(_cta(tester, label).onPressed, isNotNull);
+
+      h.demoState.setSavedWallet(null);
+      await tester.pumpAndSettle();
+      expect(find.text('Create Wallet'), findsOneWidget);
+      expect(find.text(label), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('connects once per tap and shows what came of it', (
+      tester,
+    ) async {
+      final h = await pumpSaved(tester);
+      late Completer<OZConnectWalletResult?> answer;
+      h.walletOps.onConnectWallet = (_) => answer.future;
+      Future<void> tap() async {
+        answer = Completer<OZConnectWalletResult?>();
+        await tester.tap(find.text(label));
+        await tester.tap(find.text(label));
+        await tester.pump();
+      }
+
+      await tap();
+      expect(h.walletOps.connectCallCount, 1);
+      answer.completeError(
+        const DemoError(
+          message: 'Refused.',
+          category: DemoErrorCategory.onChain,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Refused.'), findsOneWidget);
+
+      await tap();
+      expect(find.text('Refused.'), findsNothing);
+      answer.completeError(makeCancelledError());
+      await tester.pumpAndSettle();
+      expect(find.byType(InlineErrorBanner), findsNothing);
+
+      await tap();
+      answer.complete(null);
+      await tester.pumpAndSettle();
+      expect(find.text('No wallet found for this passkey'), findsOneWidget);
+      expect(h.walletOps.connectCallCount, 3);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a tap after a restore has begun connects nothing', (
+      tester,
+    ) async {
+      final h = await pumpSaved(tester);
+
+      h.demoState.setRestoringSession(true);
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+
+      expect(h.walletOps.connectCallCount, 0);
+      await tester.pumpWidget(const SizedBox());
+    });
   });
 
   group('MainScreen: Connected branch', () {

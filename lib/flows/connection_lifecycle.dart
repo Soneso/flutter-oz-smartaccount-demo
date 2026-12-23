@@ -6,6 +6,7 @@
 ///   [DemoStateNotifier] in `finally` on every outcome (success, null,
 ///   ambiguity, cancellation, or error), propagating [WebAuthnCancelled]
 ///   unchanged with its stack trace.
+/// - [removeSavedWallet]: drops the saved wallet once it has connected.
 /// - [DeployAndProvisionResult]: explicit outcome returned by both pending
 ///   deployment entry points ([MainScreenFlow.deployPendingAndProvision] and
 ///   [WalletConnectionFlow.retryPendingDeploy]).
@@ -101,6 +102,25 @@ Future<T> reconcileConnection<T>({
     final snapshot = readConnection();
     demoState.applyConnection(snapshot.contractId, snapshot.credentialId);
   }
+}
+
+/// Drops the saved wallet once [connectedContractId] is its contract. A failed
+/// removal is logged, and the state drops it anyway.
+Future<void> removeSavedWallet({
+  required String connectedContractId,
+  required DemoStateNotifier demoState,
+  required ActivityLogNotifier activityLog,
+}) async {
+  final saved = demoState.currentState.savedWallet;
+  if (saved?.contractId != connectedContractId) return;
+  try {
+    await demoState.savedWalletStore!.remove();
+  } catch (e) {
+    activityLog.error(
+      'Removing the saved wallet failed: ${classifyError(e).message}',
+    );
+  }
+  demoState.setSavedWallet(null);
 }
 
 /// Formats the `<error>` portion of a confirmed-deployment failure message.

@@ -17,6 +17,7 @@ import 'package:stellar_flutter_sdk/stellar_flutter_sdk.dart';
 import 'config/demo_config.dart' as config;
 import 'navigation/routes.dart';
 import 'state/demo_state.dart';
+import 'state/saved_wallet_store.dart';
 import 'state/theme_mode_provider.dart';
 import 'theme/app_theme.dart';
 import 'util/platform_runtime.dart';
@@ -63,6 +64,7 @@ Future<void> main() async {
   container.read(demoStateProvider.notifier)
     ..webAuthnProvider = RecordingWebAuthnProvider(webAuthnProvider)
     ..storage = storageAdapter
+    ..savedWalletStore = const SharedPreferencesSavedWalletStore()
     ..walletConnector = connector
     ..isPhysicalDevice = isPhysicalDevice;
 
